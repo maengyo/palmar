@@ -3433,7 +3433,7 @@ function setFold(side, folded) {
     // contents) happen. The windows on the canvas are placed in pixels inside the scroller, so
     // a scroller that changes width each frame moves no terminal and re-lays none out.
     if (motionRail(side, 'closing', () => foldNow(side, true))) {
-      railAnim(true);
+      railAnim(true, true);
       document.documentElement.style.setProperty('--rail-' + side, RAIL_STRIP + 'px');
       // The strip stays hidden until the fold proper: the head's chevron rides the shrinking
       // column down to the strip's spot (CSS, .rail.closing .rail-fold), and the strip takes
@@ -3448,10 +3448,12 @@ function setFold(side, folded) {
 // The column's transition is on only for a fold or unfold: a hand dragging a rail's edge sets
 // the same variable every move and must not be followed with a lag.
 let railAnimTimer = null;
-function railAnim(on) {
+function railAnim(on, out) {
   clearTimeout(railAnimTimer);
-  document.documentElement.classList.toggle('rail-anim', on);
-  if (on) railAnimTimer = setTimeout(() => document.documentElement.classList.remove('rail-anim'), 600);
+  const h = document.documentElement;
+  h.classList.toggle('rail-anim', on);
+  h.classList.toggle('rail-anim-out', !!(on && out));   // closing takes a different curve (style.css)
+  if (on) railAnimTimer = setTimeout(() => h.classList.remove('rail-anim', 'rail-anim-out'), 600);
 }
 function foldNow(side, folded) {
   railFolded[side] = folded;

@@ -580,7 +580,7 @@ body.fold-r .rail.right .rail-fold       { display: none; }
    does nothing visible; its end is what motionRail waits for. */
 .rail.opening, .rail.closing { position: relative; }
 .rail.opening { animation: rail-clock .46s both; }
-.rail.closing { animation: rail-clock .36s both; }
+.rail.closing { animation: rail-clock .42s both; }
 @keyframes rail-clock { from { opacity: 1; } to { opacity: 1; } }
 /* Pinned where the head's row had it (14px down, 12px in from the edge) and moved to the strip's
    spot (2px in) over the motion, so neither end of the ride is a jump; the strip's glyph sits at
@@ -591,9 +591,9 @@ body.fold-r .rail.right .rail-fold       { display: none; }
    slide into the slot the moment the button is taken out of the row. */
 .rail.left.opening .rh,  .rail.left.closing .rh  { padding-right: 44px; }
 .rail.right.opening .rh, .rail.right.closing .rh { padding-left: 44px; }
-.rail.left.closing .rail-fold  { animation: pin-out-l .36s cubic-bezier(.5,0,.75,.2) both; }
+.rail.left.closing .rail-fold  { animation: pin-out-l .42s cubic-bezier(.4,0,.2,1) both; }
 .rail.left.opening .rail-fold  { animation: pin-in-l .46s cubic-bezier(.2,.9,.3,1) both; }
-.rail.right.closing .rail-fold { animation: pin-out-r .36s cubic-bezier(.5,0,.75,.2) both; }
+.rail.right.closing .rail-fold { animation: pin-out-r .42s cubic-bezier(.4,0,.2,1) both; }
 .rail.right.opening .rail-fold { animation: pin-in-r .46s cubic-bezier(.2,.9,.3,1) both; }
 @keyframes pin-out-l { from { right: 12px; } to { right: 2px; } }
 @keyframes pin-in-l  { from { right: 2px; }  to { right: 12px; } }
@@ -622,22 +622,27 @@ body.fold-r .rail.right .rail-fold       { display: none; }
 @property --rail-l { syntax: '<length>'; inherits: true; initial-value: 256px; }
 @property --rail-r { syntax: '<length>'; inherits: true; initial-value: 232px; }
 html.rail-anim { transition: --rail-l .4s cubic-bezier(.2,.9,.3,1), --rail-r .4s cubic-bezier(.2,.9,.3,1); }
+/* Closing takes the long way: an ease-in-out over .42s, where opening starts fast. The fast start
+   on a shrinking column had it at the strip in a few frames — a collapse, not the drawer the
+   opening is (user, 2026-11-30, twice). The contents and the pinned chevron run on the same curve. */
+html.rail-anim.rail-anim-out { transition-duration: .42s, .42s; transition-timing-function: cubic-bezier(.4,0,.2,1), cubic-bezier(.4,0,.2,1); }
 /* And out the same way (user, 2026-11-03): rows first, quickly, then the rail; the fold proper —
    the strip, the hidden contents — only when this ends (setFold waits for it). */
-.rail.closing > :not(.rh) { animation: rail-out .36s cubic-bezier(.5,0,.75,.2) both; }
+/* Timed and curved like the column's own transition (.4s, fast start), so the contents travel with
+   the column's edge — the drawer and what is in it move as one. An ease-in here let the column get
+   ahead and the contents looked like they merely vanished (user, 2026-11-30). */
+.rail.closing > :not(.rh) { animation: rail-out .42s cubic-bezier(.4,0,.2,1) both; }
 .rail.right.closing > :not(.rh) { animation-name: rail-out-r; }
 /* The same slide as the way in, mirrored (user, 2026-11-30: "닫을 때도 열릴 때처럼 스르륵"). With
    the column shrinking over the same frames and the chevron riding its edge, a full slide reads as
    a drawer closing — the 24px nudge it had for a while read as nothing. */
-@keyframes rail-out   { to { transform: translateX(-85%); opacity: .3; } }
+@keyframes rail-out   { to { transform: translateX(-85%); opacity: .6; } }
 
-@keyframes rail-out-r { to { transform: translateX(85%);  opacity: .3; } }
-.rail.closing .grp, .rail.closing .ses, .rail.closing .row {
-  animation: row-out .22s cubic-bezier(.5,0,.75,.2) both; animation-delay: calc(var(--i, 0) * 14ms);
-}
-.rail.right.closing .row { animation-name: row-out-r; }
-@keyframes row-out   { to { transform: translateX(-10px); opacity: 0; } }
-@keyframes row-out-r { to { transform: translateX(10px);  opacity: 0; } }
+@keyframes rail-out-r { to { transform: translateX(85%);  opacity: .6; } }
+/* The rows thin out one after another as they ride out — the opening's stagger, mirrored — but
+   never to nothing: a drawer that empties before it closes is not a drawer closing. */
+.rail.closing .grp, .rail.closing .ses, .rail.closing .row { animation: row-out .3s ease-in both; animation-delay: calc(var(--i, 0) * 22ms); }
+@keyframes row-out { to { opacity: .35; } }
 /* The chevron turns half a circle **after** the rail has gone or come back (user, 2026-11-03: "다
    닫히고 바뀌고, 다 열리고 바뀌도록"): the strip's › turns round from ‹ once the rail is out, the
    head's ‹ turns round from › once it is in. turnChevron puts the class on. */
