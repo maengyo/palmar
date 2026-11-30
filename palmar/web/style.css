@@ -626,14 +626,12 @@ html.rail-anim { transition: --rail-l .4s cubic-bezier(.2,.9,.3,1), --rail-r .4s
    the strip, the hidden contents — only when this ends (setFold waits for it). */
 .rail.closing > :not(.rh) { animation: rail-out .36s cubic-bezier(.5,0,.75,.2) both; }
 .rail.right.closing > :not(.rh) { animation-name: rail-out-r; }
-/* A nudge and a fade, not a slide off the screen: the column is shrinking to the strip over the
-   same frames (the @property transition), and that is the closing — the rail sliding 85% away on
-   top of it made the whole rail vanish and the strip pop in at the end (user, 2026-11-03). The
-   strip is shown from the first frame, over the column's near edge, so what is left at the end
-   was there all along. */
-@keyframes rail-out   { to { transform: translateX(-24px); opacity: .25; } }
+/* The same slide as the way in, mirrored (user, 2026-11-30: "닫을 때도 열릴 때처럼 스르륵"). With
+   the column shrinking over the same frames and the chevron riding its edge, a full slide reads as
+   a drawer closing — the 24px nudge it had for a while read as nothing. */
+@keyframes rail-out   { to { transform: translateX(-85%); opacity: .3; } }
 
-@keyframes rail-out-r { to { transform: translateX(24px);  opacity: .25; } }
+@keyframes rail-out-r { to { transform: translateX(85%);  opacity: .3; } }
 .rail.closing .grp, .rail.closing .ses, .rail.closing .row {
   animation: row-out .22s cubic-bezier(.5,0,.75,.2) both; animation-delay: calc(var(--i, 0) * 14ms);
 }

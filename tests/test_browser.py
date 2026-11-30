@@ -30,7 +30,7 @@ def motion_on(b):
     prefers-reduced-motion — so a test that is *about* a motion says so, rather than passing on
     Linux and failing on the Mac (CI, 2026-11-03: four of them did)."""
     b.ws.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
-from tests.helpers import Daemon
+from tests.helpers import Daemon, WS
 
 
 @unittest.skipIf(chrome_path() is None, "no Chrome on this machine")
@@ -4161,6 +4161,61 @@ class TheListScrolls(unittest.TestCase):
                 self.assertEqual(g["alpha"], 1, "a sticky header is translucent — rows show through it: %r" % g)
 
 
+@unittest.skipIf(chrome_path() is None, "no Chrome on this machine")
+class TheWheelInATerminal(unittest.TestCase):
+    """A wheel over a terminal scrolls its scrollback, and at the end of it used to carry on into the
+    canvas and scroll the board out from under the terminal (user, 2026-11-30). The terminal's
+    scrolling stays the terminal's (overscroll-behavior: contain on xterm's viewport); the canvas
+    is scrolled from the floor, which still works."""
+
+    def test_a_wheel_at_the_end_of_the_scrollback_does_not_move_the_canvas(self):
+        with Daemon() as d, Browser() as b:
+            a = d.open_pane(name="near")
+            far = d.open_pane(name="far")
+            # A window far below, so the canvas has somewhere to scroll to — placed before the page
+            # opens, the way the recorder lays its windows out.
+            d.raw("PUT", "/api/layout", {"layout": {
+                a["id"]: {"x": 40, "y": 40, "w": 460, "h": 300, "z": 2},
+                far["id"]: {"x": 40, "y": 2200, "w": 460, "h": 300, "z": 1}}})
+            b.open(d.url)
+            time.sleep(3)
+            can = b.ev("(()=>{const s=document.getElementById('cv-scroll'); return s.scrollHeight - s.clientHeight;})()")
+            self.assertGreater(can, 100, "the canvas has nothing to scroll: %r" % can)
+            q = b.ev("""(()=>{const t=[...window.palmar.tiles.values()].find(t=>t.s.name==='near'); const r=t.el.querySelector('.xterm-viewport').getBoundingClientRect();
+              return {x: r.left + r.width/2, y: r.top + r.height/2};})()""")
+            before = b.ev("document.getElementById('cv-scroll').scrollTop")
+            for _ in range(4):
+                b.ws.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": q["x"], "y": q["y"], "deltaX": 0, "deltaY": 240})
+                time.sleep(0.15)
+            time.sleep(0.4)
+            self.assertEqual(b.ev("document.getElementById('cv-scroll').scrollTop"), before, "the wheel at the end of the scrollback scrolled the canvas")
+            # The floor still scrolls the canvas.
+            f = b.ev("""(()=>{const s=document.getElementById('cv-scroll'); const r=s.getBoundingClientRect(); const x=r.right-80, y=r.top+40;
+              return document.elementFromPoint(x,y)===s ? {x:x,y:y} : null;})()""")
+            self.assertIsNotNone(f, "no bare floor to wheel over")
+            b.ws.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": f["x"], "y": f["y"], "deltaX": 0, "deltaY": 240})
+            time.sleep(0.5)
+            self.assertGreater(b.ev("document.getElementById('cv-scroll').scrollTop"), before, "the floor no longer scrolls the canvas")
+            # And the terminal's own scrollback still answers the wheel: fill it, wheel up, the view moves.
+            pty = WS(d, "/pty/%s?token=%s&cols=60&rows=12" % (a["id"], d.token))
+            pty.recv_json()
+            pty.send(b"i=0; while [ $i -lt 120 ]; do echo line $i; i=$((i+1)); done\r", opcode=0x2)
+            time.sleep(1.5)
+            pty.close()
+            y0 = b.ev("[...window.palmar.tiles.values()].find(t=>t.s.name==='near').term.buffer.active.viewportY")
+            self.assertGreater(y0, 0, "the scrollback did not fill: viewportY=%r" % y0)
+            # The floor wheel above scrolled the canvas and the terminal with it — part of it off the top.
+            # Back to where it was, and find it again.
+            b.ev("document.getElementById('cv-scroll').scrollTop = %d" % before)
+            time.sleep(0.3)
+            q = b.ev("""(()=>{const t=[...window.palmar.tiles.values()].find(t=>t.s.name==='near'); const r=t.el.querySelector('.xterm-viewport').getBoundingClientRect();
+              return {x: r.left + r.width/2, y: r.top + r.height/2};})()""")
+            b.ws.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": q["x"], "y": q["y"], "deltaX": 0, "deltaY": -240})
+            time.sleep(0.5)
+            y1 = b.ev("[...window.palmar.tiles.values()].find(t=>t.s.name==='near').term.buffer.active.viewportY")
+            self.assertLess(y1, y0, "the wheel no longer scrolls the terminal's own scrollback")
+
+
 class TopRow(unittest.TestCase):
     """One row up top (2026-09-15). The canvas tabs used to sit on a bar of their own over the canvas
     while the top bar spent its middle on a search box; the tabs moved up, the search went behind
@@ -4469,6 +4524,13 @@ class TopRow(unittest.TestCase):
         self.b.ev("window.palmar.setFold('l', false)")
         time.sleep(1.0)
         self.assertEqual(self.b.ev("getComputedStyle(document.getElementById('mm')).position"), "relative", "the minimap did not go back into the rail")
+        # Drawn to the rail's box once it is back — not to the 30px box it read mid-transition, which
+        # left the map blank until the next click redrew it (user, 2026-11-30).
+        got = self.b.ev("""(()=>{const m=document.getElementById('mm'); const r=m.getBoundingClientRect();
+          const t=[...m.querySelectorAll('.mm-t')].map(e=>e.getBoundingClientRect().width);
+          return {box: Math.round(r.width), rects: t.length, widest: Math.max(0, ...t)};})()""")
+        self.assertGreater(got["rects"], 0, "no window drawn on the map after the unfold: %r" % got)
+        self.assertGreater(got["widest"], 20, "the map was drawn to a box it no longer has: %r" % got)
 
     def test_the_terminal_list_has_its_own_plus(self):
         before = len(self.d.panes())

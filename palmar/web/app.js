@@ -783,6 +783,13 @@ function buildFrame(t, s) {
     // The size readout is the reset button — put it on something already there rather than add another button to the title bar.
     t.szEl.addEventListener('click', (ev) => { ev.stopPropagation(); t.setFont(FONT_PX); });
     t.termEl = el('div', 'term');
+    // **A wheel inside a terminal is the terminal's** (user, 2026-11-30). xterm scrolls its own
+    // scrollback from this event and prevents the default when it does; at either end it lets the
+    // event go, and the browser's default is to scroll the nearest scrollable ancestor — the canvas,
+    // out from under the terminal. overscroll-behavior cannot catch it: the event's target is the
+    // screen canvas and xterm's viewport is its sibling, not an ancestor. On the bubble phase, after
+    // xterm has had it, the default is taken away whatever xterm did. Ctrl/⌘ is the text size, above.
+    t.termEl.addEventListener('wheel', (ev) => { if (!ev.ctrlKey && !ev.metaKey) ev.preventDefault(); }, { passive: false });
     t.gripEl = el('div', 'grip');
     e.append(tb, t.termEl, t.gripEl);
 
@@ -4263,6 +4270,13 @@ function setMinimap(on) {
   try { if (minimapOn) localStorage.removeItem(LS_MM); else localStorage.setItem(LS_MM, '0'); } catch (e) {}
   renderMinimap();
 }
+// **The map follows its own box.** It sits in the rail now, so its width is the rail's — which
+// moves while a rail folds or unfolds (the column transition) and when its edge is dragged.
+// renderMinimap scales to the box it reads at the moment it runs, and after an unfold that moment
+// was mid-transition: a map drawn to a 30px box, blank until the next click redrew it (user,
+// 2026-11-30). The observer redraws whenever the box settles on a new size.
+const mmRO = window.ResizeObserver ? new ResizeObserver(() => renderMinimap()) : null;
+if (mmRO && mmEl) mmRO.observe(mmEl);
 function renderMinimap() {
   if (!minimapOn) { mmEl.hidden = true; return; }
   const list = [];
