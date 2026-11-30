@@ -744,8 +744,11 @@ html.rail-anim { transition: --rail-l .4s cubic-bezier(.2,.9,.3,1), --rail-r .4s
    down its left edge; the rows below stay 12.5px and lighter. Hover tints both. */
 .grp.cvg { padding: 9px 14px 8px 12px; background: color-mix(in srgb, var(--ink) 3%, var(--rail)); border-left: 3px solid transparent; }
 .grp.cvg:hover { background: color-mix(in srgb, var(--ink) 6%, var(--rail)); }
-.grp.cvg.cur { background: var(--sel); }                 /* a grey step; the left bar is gone (2026-11-01) */
-.grp.cvg.cur:hover { background: color-mix(in srgb, var(--sel), var(--hover)); }
+/* A grey step; the left bar is gone (2026-11-01). **Mixed onto the rail so it is opaque**: --sel is a
+   translucent grey, and a sticky header with a translucent back let the rows scrolled under it show
+   through — the canvas name and a terminal's row on top of each other (user, 2026-11-04). */
+.grp.cvg.cur { background: color-mix(in srgb, var(--sel), var(--rail)); }
+.grp.cvg.cur:hover { background: color-mix(in srgb, color-mix(in srgb, var(--sel), var(--hover)), var(--rail)); }
 .grp.cvg + .ses { margin-top: 4px; }          /* a breath between the header and its first row (2026-09-15) */
 /* #31 ③ A group that does not fold (waiting, in the status grouping). It is not for pressing, so it gets no
    pointer and no hover — the cursor says "this one does not fold" first. The caret slot stays empty so the row
@@ -1527,11 +1530,30 @@ body.fold-l .fab { display: grid; }
    **There is only one, and it is the canvas being viewed.** The rectangles' positions come from JS's coordinate store, and
    the only thing that moves on scroll is .mm-vp's transform — the DOM layout is never read (AGENTS.md).
    The colors are the same --st-* as the status dots. There is no new color for the minimap. */
-.mm {
-  position: absolute; right: 12px; bottom: 12px; width: 168px; height: 108px; z-index: 15;
-  background: var(--float); border: 1px solid var(--line-2); border-radius: var(--r-panel);
-  box-shadow: var(--shadow-2); overflow: hidden; cursor: crosshair;
+/* **At the foot of the left rail** (user, 2026-11-04), not over the canvas's corner: the rail is a
+   flex column and the list takes the slack, so this sits at the bottom whatever the list's length.
+   Folded, the rail's contents are hidden — except this, which floats over the canvas beside the
+   strip, the way the + does when the list is away. :not([hidden]) keeps renderMinimap's own
+   hiding (no windows, the switch) in force. */
+/* A section of the rail, not a card floating on it (user, 2026-11-04: "둥 떠 있는 느낌"): a rule
+   and a caption above it, the map flat and flush, the item radius rather than the panel's. */
+.mm-cap {
+  flex: none; margin-top: 8px; padding: 10px 14px 4px; border-top: 1px solid var(--line);
+  font-size: var(--t-12); font-weight: 600; color: var(--ink-2);
 }
+.mm {
+  position: relative; flex: none; margin: 4px 12px 10px; height: 120px; z-index: 15;
+  background: var(--float); border: 1px solid var(--line-2); border-radius: var(--r-item);
+  overflow: hidden; cursor: crosshair;
+}
+/* Folded: the map goes back to where it used to live, the canvas's bottom-right corner (user,
+   2026-11-04), clear of the right rail whatever its width. The caption stays hidden with the rest. */
+body.fold-l .rail.left > .mm:not([hidden]) {
+  display: block; position: fixed; left: auto; right: calc(var(--rail-r) + 12px); bottom: 38px;
+  width: 168px; height: 108px; margin: 0; border-radius: var(--r-panel); box-shadow: var(--shadow-2);
+}
+/* No map (no windows, or the switch off): no caption either. */
+.rail.left:has(> .mm[hidden]) > .mm-cap, body.fold-l .mm-cap { display: none; }
 .mm-w { position: absolute; inset: 0; }
 .mm-t { position: absolute; border-radius: 1px; background: var(--st-idle); }
 .mm-t.work { background: var(--st-work); }
@@ -1543,7 +1565,7 @@ body.fold-l .fab { display: grid; }
   position: absolute; left: 0; top: 0; border: 1.5px solid var(--accent); border-radius: 2px;
   background: var(--accent-2); pointer-events: none; will-change: transform;
 }
-.cv.has-max .mm { display: none; }   /* while one is expanded, "where is it" is not the question */
+body:has(.cv.has-max) .mm { display: none !important; }   /* while one is expanded, "where is it" is not the question */
 
 .esc {
   position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 1001;

@@ -4133,6 +4133,34 @@ class Palettes(unittest.TestCase):
         self.assertEqual(r["bar"], ["bell", "options"], "the top bar's right end holds more than the bell and options: %r" % r)
 
 
+@unittest.skipIf(chrome_path() is None, "no Chrome on this machine")
+class TheListScrolls(unittest.TestCase):
+    """The canvas header is sticky, and the current one's grey was a translucent --sel: scrolled, the
+    rows went under it and showed through — the canvas name and a terminal's row on top of each
+    other (user, 2026-11-04). The sticky headers are opaque now, whatever their state."""
+
+    def test_a_sticky_header_is_opaque_so_rows_do_not_show_through(self):
+        with Daemon() as d, Browser() as b:
+            cv = d.post("/api/canvases", {"name": "second"})
+            for i in range(10):
+                d.open_pane(name="t%d" % i)
+            for i in range(5):
+                d.open_pane(name="s%d" % i, canvas=cv["id"])
+            b.open(d.url)
+            time.sleep(3)
+            b.ws.call("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False})
+            time.sleep(0.5)
+            got = b.ev("""(()=>{const l=document.getElementById('list'); l.scrollTop=200;
+              return [...l.querySelectorAll('.grp')].map(g=>{const cs=getComputedStyle(g); const bg=cs.backgroundColor;
+                const m=bg.match(/rgba?\\(([^)]+)\\)/); const parts=m ? m[1].split(',').map(s=>s.trim()) : [];
+                const a = bg.startsWith('color(') ? 1 : (parts.length===4 ? parseFloat(parts[3]) : 1);
+                return {name: g.textContent.trim().slice(0,12), cur: g.classList.contains('cur'), sticky: cs.position==='sticky', alpha: a, bg};});})()""")
+            self.assertTrue(any(g["cur"] for g in got), "no current canvas header: %r" % got)
+            for g in got:
+                self.assertTrue(g["sticky"], "a header is not sticky: %r" % g)
+                self.assertEqual(g["alpha"], 1, "a sticky header is translucent — rows show through it: %r" % g)
+
+
 class TopRow(unittest.TestCase):
     """One row up top (2026-09-15). The canvas tabs used to sit on a bar of their own over the canvas
     while the top bar spent its middle on a search box; the tabs moved up, the search went behind
@@ -4416,6 +4444,31 @@ class TopRow(unittest.TestCase):
         self.b.ev("document.getElementById('open-l').click()")
         time.sleep(0.3)
         self.assertFalse(shown(), "the button stayed after the rail came back")
+
+    def test_the_minimap_sits_at_the_foot_of_the_list_and_floats_when_the_rail_is_folded(self):
+        """The minimap moved from the canvas's corner to the foot of the left rail (user, 2026-11-04):
+        the canvas keeps its corner, and the rail's foot has a use. Folded, the rail hides its
+        contents — except the map, which floats over the canvas beside the strip, the way the + does."""
+        self.b.ev("window.palmar.setFold('l', false)")
+        time.sleep(0.8)
+        got = self.b.ev("""(()=>{const m=document.getElementById('mm'); const r=m.getBoundingClientRect(), l=document.getElementById('list').getBoundingClientRect();
+          return {inRail: !!m.closest('.rail.left'), belowList: r.top >= l.bottom - 1, hidden: m.hidden, pos: getComputedStyle(m).position};})()""")
+        self.assertTrue(got["inRail"], "the minimap is not in the left rail: %r" % got)
+        self.assertFalse(got["hidden"], "the minimap is hidden with a window on the canvas")
+        self.assertTrue(got["belowList"], "the minimap is not under the list: %r" % got)
+        self.b.ev("window.palmar.setFold('l', true)")
+        time.sleep(1.0)
+        got = self.b.ev("""(()=>{const m=document.getElementById('mm'); const cs=getComputedStyle(m), r=m.getBoundingClientRect(), c=document.getElementById('cv').getBoundingClientRect();
+          return {display: cs.display, pos: cs.position, overCanvas: r.left >= c.left && r.bottom <= c.bottom && r.width > 0,
+                  atRight: c.right - r.right, atBottom: c.bottom - r.bottom};})()""")
+        self.assertNotEqual(got["display"], "none", "folded, the minimap went with the rail instead of floating")
+        self.assertEqual(got["pos"], "fixed")
+        self.assertTrue(got["overCanvas"], "the floating minimap is not over the canvas: %r" % got)
+        # Where it used to live: the canvas's bottom-right corner (user, 2026-11-04).
+        self.assertTrue(0 <= got["atRight"] <= 20 and 0 <= got["atBottom"] <= 20, "the floating minimap is not in the bottom-right corner: %r" % got)
+        self.b.ev("window.palmar.setFold('l', false)")
+        time.sleep(1.0)
+        self.assertEqual(self.b.ev("getComputedStyle(document.getElementById('mm')).position"), "relative", "the minimap did not go back into the rail")
 
     def test_the_terminal_list_has_its_own_plus(self):
         before = len(self.d.panes())

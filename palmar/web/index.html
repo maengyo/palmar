@@ -175,7 +175,7 @@
         <div class="tm-h">Windows</div>
         <label class="tm-row" title="drop a window on another and the one that was there moves out of the way, by exactly the overlap"><input type="checkbox" id="pushaside" checked> Push windows aside</label>
         <label class="tm-row" title="when a terminal closes, pull the rest back to the corner on their own"><input type="checkbox" id="autotidy"> Tidy automatically</label>
-        <label class="tm-row" title="the small map of the canvas, bottom right"><input type="checkbox" id="minimap" checked> Minimap</label>
+        <label class="tm-row" title="the small map of the canvas, at the foot of the terminal list"><input type="checkbox" id="minimap" checked> Minimap</label>
         <label class="tm-row" title="how the wait is shown while holding a window over another">Hold to group
           <select id="holdstyle">
             <option value="grow">landing box fills</option>
@@ -287,6 +287,13 @@
            its own ＋ — the launcher that used to live in the right rail is gone (2026-09-15). -->
       <div class="rh"><span class="t">Terminals <span class="n" id="count">0</span></span><span class="sp"></span><span class="ib plus" id="newterm" role="button" tabindex="0" title="new terminal, in your home folder (Ctrl/⌘ ⏎)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><button class="rail-fold" id="fold-l" type="button" data-kmod title="collapse (Ctrl \)" aria-label="collapse the terminal list"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button></div>
       <div class="scroll" id="list"></div>
+      <!-- The minimap lives at the foot of the list (user, 2026-11-04): the canvas keeps its corner, and the
+           rail's foot has a use. Folded, it floats over the canvas beside the strip (style.css). -->
+      <div class="mm-cap" id="mm-cap">Minimap</div>
+      <div class="mm" id="mm" hidden title="drag to move the viewport">
+        <div class="mm-w" id="mm-w"></div>
+        <div class="mm-vp" id="mm-vp"></div>
+      </div>
       <!-- The line that says where status comes from. Not a value asked of the daemon — a stated fact.
            **No listing of agent names** — reading by title (protocol.md "제목으로 읽기") works with
            any agent, so the moment names are counted, whatever is not on that list reads as unsupported. -->
@@ -322,10 +329,6 @@
              "Open terminal here" goes with the rail, and this is what is left to press. -->
         <button class="fab" id="fab-new" type="button" title="new terminal, in your home folder (Ctrl/⌘ ⏎)"
                 aria-label="new terminal">+</button>
-        <div class="mm" id="mm" hidden title="drag to move the viewport">
-          <div class="mm-w" id="mm-w"></div>
-          <div class="mm-vp" id="mm-vp"></div>
-        </div>
         <div class="esc"><kbd>Esc</kbd> back to canvas</div>
         <div class="toast" id="toast"></div>
         <!-- Messages from terminals stack here, by the bell (2026-11-03). -->
