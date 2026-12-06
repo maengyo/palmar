@@ -3068,9 +3068,10 @@ def owned_by_me(p) -> bool:
     """Is the resolve()d path owned by the current uid? The one predicate that splits the roots (#31).
     stat follows symlinks — the caller passes in something already resolve()d.
 
-    **Windows has no uid.** The honest answer there is "I cannot tell", and the caller's roots are
-    already confined to the profile, so this says True rather than refusing every directory. It is
-    a weaker statement on that platform and this line is where that is written down."""
+    **Windows has no uid.** The honest answer there is "I cannot tell", so this says True rather than
+    refusing every directory — and `roots()` therefore does not ask it there: the home is the only
+    root on Windows (2026-12-06; before that the answer let every profile and ProgramData through).
+    It is a weaker statement on that platform and this line is where that is written down."""
     if not POSIX_PERMS:
         return True
     try:
@@ -3109,8 +3110,16 @@ def roots() -> list[Path]:
     theirs. Symlinks are resolved first (as before): a link to someone else's home is measured against it.
 
     On macOS this rule catches `/Users/Shared` (root-owned, drwxrwxrwt) and drops it — confirmed by measurement.
-    Not showing someone else's things was judged worth more. One line here puts it back."""
+    Not showing someone else's things was judged worth more. One line here puts it back.
+
+    **On Windows the home is the only root.** There is no uid to ask (`owned_by_me`), `/Users` is
+    `C:\\Users` of whichever drive is current, and `C:\\Users\\All Users` is a junction to
+    `C:\\ProgramData` — so the scan below made every profile on the machine *and* ProgramData a root,
+    and `POST /api/open` handed a file from ProgramData to the system (measured 2026-12-06, on a real
+    desktop). docs/windows.md had promised `%USERPROFILE%` alone since #31; this is that promise."""
     out = [HOME]
+    if sys.platform == "win32":
+        return out
     for base in ("/Users", "/home"):
         try:
             with os.scandir(base) as it:

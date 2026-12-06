@@ -285,7 +285,7 @@ class Startup(unittest.TestCase):
         for want of Windows' asyncio, which is the platform's, not a guard's."""
         code = ("import sys; sys.platform = 'win32'; sys.path.insert(0, %r); import palmar.daemon"
                 % os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         out = r.stdout + r.stderr
         self.assertNotIn("does not run natively", out, "the Windows refusal is back")
         self.assertNotIn("PALMAR_WINDOWS_ANYWAY", out)
@@ -296,7 +296,7 @@ class Startup(unittest.TestCase):
         code = ("import sys; sys.platform = 'win32'; sys.path.insert(0, %r); "
                 "import palmar; print(palmar.PROTOCOL)"
                 % os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), str(D.PROTOCOL))
 
@@ -315,9 +315,12 @@ class TheShimOnWindows(unittest.TestCase):
         self.assertEqual(got.split(";")[1:], [r"C:\Windows\system32", r"C:\Windows"],
                          "it did not leave the rest of PATH alone: " + got)
 
+    @unittest.skipIf(os.pathsep != ":", "asserts the POSIX default; this platform's separator is %r" % os.pathsep)
     def test_posix_is_left_exactly_as_it_was(self):
         """The fix is `os.pathsep`, which on POSIX is the colon that was written in — so the one
-        platform where this all works today must come out character for character the same."""
+        platform where this all works today must come out character for character the same.
+        **It is the default being asserted**, so on Windows — where the default is rightly `;` —
+        this test has nothing to say and steps aside (2026-12-06, the first run there)."""
         self.assertEqual(D.front_of_path("/h/.palmar/bin", "/usr/local/bin:/usr/bin"),
                          "/h/.palmar/bin:/usr/local/bin:/usr/bin")
         self.assertEqual(D.front_of_path("/h/.palmar/bin", None),
@@ -637,9 +640,34 @@ class WhereADroppedFileIsLookedFor(unittest.TestCase):
         """The kind is asked of the system, not guessed from the letter: a mapped network drive looks
         exactly like a local one, and sweeping one is how a search stops being a search. Nothing to
         ask means nothing to sweep, which is why a machine that is not Windows gets an empty list from
-        the Windows branch rather than a guess."""
+        the Windows branch rather than a guess.
+
+        **On a Windows host kernel32 answers for real**, so the same call returns the drives this
+        machine has — the first run there (2026-12-06) read `['C:\\\\']` as "it invented drive letters".
+        The kind check itself is asked of a fake kernel32 below, on every platform."""
+        if sys.platform == "win32":
+            got = D.volume_tops(platform="win32")
+            self.assertTrue(got and all(re.fullmatch(r"[A-Z]:\\", d) for d in got), got)
+            return
         self.assertEqual(D.volume_tops(platform="win32"), [],
                          "it invented drive letters on a machine that has none")
+
+    def test_the_kind_decides_not_the_letter(self):
+        """C: fixed, E: removable, N: a network drive, R: a disc. Two come back, and the two that do
+        not are the two whose contents are not this machine's — asked of (a fake) kernel32, which is
+        the only place the answer lives."""
+        import ctypes
+        kinds = {"C:\\": 3, "E:\\": 2, "N:\\": 4, "R:\\": 5}
+
+        class K32:
+            def GetLogicalDrives(self):
+                return sum(1 << (ord(d[0]) - ord("A")) for d in kinds)
+
+            def GetDriveTypeW(self, p):
+                return kinds[p.value]
+
+        with mock.patch.object(ctypes, "WinDLL", lambda *a, **k: K32(), create=True):
+            self.assertEqual(D.volume_tops(platform="win32"), ["C:\\", "E:\\"])
 
     def test_it_finds_the_file_on_the_other_drive(self):
         import asyncio
@@ -707,7 +735,9 @@ class DrawingTheSameThingAgain(unittest.TestCase):
         """The whole point of a spinner is that it changes. This must not quiet one."""
         f = self.pane()
         for frame in "⠋⠙⠹⠸⠼":
-            time.sleep(0.01)
+            # 20ms, not 10: `time.time()` ticks every 15.6ms on Windows before 3.13, and a frame that
+            # landed in the same tick as the one before read as a repeat (the first run there, 2026-12-06).
+            time.sleep(0.02)
             was = f.last_out
             self.feed(f, ("\x1b[H thinking " + frame).encode())
             self.assertGreater(f.last_out, was, "frame %s was taken for a repeat" % frame)
@@ -1578,7 +1608,9 @@ class TopOfTheMachine(unittest.TestCase):
     not make a place one a terminal can be opened in."""
 
     def test_posix_has_one_top_and_it_is_slash(self):
-        self.assertEqual(D.tops(), ["/"])
+        # Named, like the Windows one below, so the test says the same thing on a Windows host.
+        with mock.patch.object(D.sys, "platform", "linux"):
+            self.assertEqual(D.tops(), ["/"])
 
     def test_windows_gets_drives_instead(self):
         """Probed rather than listed: os.listdrives is 3.12 and the floor here is 3.9."""
@@ -1599,6 +1631,26 @@ class TopOfTheMachine(unittest.TestCase):
         with mock.patch.object(D.sys, "platform", "win32"), \
              mock.patch.object(D.os.path, "isdir", lambda p: False):
             self.assertEqual(D.tops(), ["C:\\"])
+
+    def test_on_windows_the_home_is_the_only_root(self):
+        """`roots()` scans `/Users` and `/home` for homes this uid owns. **Windows has no uid**, so
+        `owned_by_me` says True there, `/Users` is `C:\\Users` of the current drive, and
+        `C:\\Users\\All Users` is a junction to `C:\\ProgramData` — the scan made every profile on the
+        machine and ProgramData a root, and `POST /api/open` handed a file in ProgramData to the
+        system (measured 2026-12-06 on a real desktop). docs/windows.md had said `%USERPROFILE%` alone
+        since #31; the scan is skipped on win32 so that is what it is. The scandir is counted so a
+        future "just one more base" shows up here."""
+        seen = []
+        real = D.os.scandir
+
+        def scandir(p):
+            seen.append(p)
+            return real(p)
+
+        with mock.patch.object(D.sys, "platform", "win32"), \
+             mock.patch.object(D.os, "scandir", scandir):
+            self.assertEqual(D.roots(), [D.HOME])
+        self.assertEqual(seen, [], "the home scan ran on Windows: %r" % (seen,))
 
 
 class OpeningABrowser(unittest.TestCase):
@@ -1805,9 +1857,12 @@ class TheWindowFirst(unittest.TestCase):
         on_path = lambda n: "/home/me/.local/bin/palmar-app" if n == "palmar-app" else None   # noqa: E731
         self.assertEqual(D.find_app(env={"DISPLAY": ":0"}, which=on_path, exists=lambda p: False, platform="linux"),
                          "/home/me/.local/bin/palmar-app")
-        got = D.find_app(env={}, which=lambda n: None, exists=lambda p: p.endswith("app/target/release/palmar-app"),
-                         platform="darwin")
-        self.assertTrue(got.endswith("app/target/release/palmar-app"), "the checkout's build comes after PATH")
+        # The checkout path is joined by the host's os.path — backslashes on a Windows host even when
+        # the platform under test is darwin — so both sides are read with one separator.
+        slashed = lambda p: p.replace("\\", "/")   # noqa: E731
+        got = D.find_app(env={}, which=lambda n: None,
+                         exists=lambda p: slashed(p).endswith("app/target/release/palmar-app"), platform="darwin")
+        self.assertTrue(slashed(got).endswith("app/target/release/palmar-app"), "the checkout's build comes after PATH")
         self.assertEqual(D.find_app(env={}, which=lambda n: None, exists=lambda p: False, platform="darwin"), "")
 
     def test_palmar_app_names_it_or_turns_it_off(self):
