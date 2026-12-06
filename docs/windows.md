@@ -95,8 +95,9 @@ python -m palmar
 | `os.O_NONBLOCK` 없음 | `git_branch` 안에 묻혀 있어 레일이 통째로 빔 |
 
 **세 번 반복된 교훈:** 한 번에 하나씩 찾지 말고 **소스에서 이름을 전부 뽑아 플랫폼에 물어봐라**
-(`dev/win-daemon-probe.py` 의 `names the source uses that this platform lacks`). 그 한 판이
-스무 개를 한 번에 냈고 그중 하나(`signal.SIGKILL`)가 진짜였다.
+(`dev/win-daemon-probe.py` 의 `names the source uses that this platform lacks` — 그 스크립트는
+2026-12-07 에 지웠다, 아래 "2026-12-07"). 그 한 판이 스무 개를 한 번에 냈고 그중 하나(`signal.SIGKILL`)가
+진짜였다.
 
 #### 아직 없는 것: 윈도우 shim — 그리고 그게 **두 가지**를 막는다 (#30)
 
@@ -482,12 +483,15 @@ gh run watch
 0개였던 이유는 `daemon.py` 가 `win32` 에서 자기 import 보다 먼저 `SystemExit` 이어서였고(2026-11-02
 에 풀렸다), 그 뒤로는 **돌려 볼 윈도우 기계가 없어서**였다.
 
-**남은 것은 시험 매트릭스 한 줄이고, 그건 사람이 정한다.** 더하기로 하면:
+~~**남은 것은 시험 매트릭스 한 줄이고, 그건 사람이 정한다.**~~ **2026-12-07 에 사용자가 넣기로 했다**
+(아래 "2026-12-07"). 한 일:
 
-1. `tests.yml` 의 `matrix.include` 에 `{ os: windows-latest, python: "3.13", skips: ? }` 를 더한다.
-   `skips` 는 러너의 첫 판을 보고 정한다 — 그 단계가 스킵된 시험 **이름을 다 찍는다.** 데스크탑에서
-   본 수(아래)는 참고값이다: 러너에는 크롬이 있고 WSL 과 `/bin/sh` 가 없다.
-2. 셸 단계(`set -eux`, 히어독)가 `bash` 로 도는지 본다. 윈도우 러너의 기본은 `pwsh` 다.
+1. `tests.yml` 의 `matrix.os` 에 `windows-latest` 를 더하고 3.9 는 맥처럼 제외했다. 스킵 상한은 스위트
+   줄의 `win_skips`(browser 2 · daemon 16 · rest 32) — **데스크탑 수치**다. 러너의 첫 판이 다르면 그 단계가
+   스킵된 시험 **이름을 다 찍으니** 그걸 보고 고친다. 러너에는 크롬이 있고 WSL 과 `/bin/sh` 가 없다.
+2. 셸 단계는 `defaults.run.shell: bash` 로 못 박았다. 윈도우 러너의 기본은 `pwsh` 고 단계가 히어독이다.
+   `PYTHONIOENCODING=utf-8` 도 세웠다 — 윈도우는 파이프에 ANSI 코드페이지로 쓰고 `-v` 가 한글 독스트링을
+   찍는다.
 3. ~~`tests/README.md` 의 "윈도우도 여기서 못 돈다" 를 고친다.~~ 고쳤다 (2026-12-06).
 
 **그때도 안 덮이는 것**: 시험은 크롬(Blink)을 몬다. 윈도우 앱이 쓸 WebView2 도 Blink 라 그건
@@ -554,7 +558,8 @@ PowerShell 5.1 · Chrome 158 (`%ProgramFiles(x86)%` 아래) · Edge 있음 · WS
 
 **스킵 17개의 이유** (test_daemon): POSIX 모드가 없다(Credentials·EditingAFile) · FIFO 가 없다(3) ·
 SIGHUP 이 없다 · `ps`/`lsof` 가 없다 · bash 를 몰고 그 pty 를 읽는 클래스(WhatAPaneWasFor 2 ·
-WhereAPaneIsNow · WhatRunsInAPane · AMessageFromInsideAPane) · install.sh 모양을 흉내 내는 둘 ·
+WhereAPaneIsNow(다음 날 ConPty 로도 돌게 바꿔 스킵이 아니다, 아래 "2026-12-07") · WhatRunsInAPane ·
+AMessageFromInsideAPane) · install.sh 모양을 흉내 내는 둘 ·
 심링크 권한 · 잠금 시험 하나 · "검색이 아직 닿지 않은 폴더" 가 윈도우에는 없다(모든 고정 드라이브가
 `volume_tops`). **스킵은 전부 이유를 문장으로 적었다** — `-v` 로 보인다.
 
@@ -574,15 +579,15 @@ WhereAPaneIsNow · WhatRunsInAPane · AMessageFromInsideAPane) · install.sh 모
 2. **`install.ps1` 의 wsl 줄이 쓰레기 글자였다 — 고쳤다.** `wsl.exe --list --quiet` 는 UTF-16LE 로
    출력한다. 콘솔 인코딩을 잠깐 Unicode 로 바꿔 읽고, 배포판이 없으면 "present, no distribution
    installed" 라고 말한다. 파일은 여전히 ASCII 만이다(시험이 지킨다).
-3. **`raise_windows_window` 는 "palmar" 가 제목에 든 Chromium 계열 창이면 다 든다** — 안 고쳤다.
-   이 저장소 이름이 제목에 든 **Electron 앱 창**(Chromium 클래스)이 앞으로 왔다. 둘째 `palmar` 의
-   출력이 그래서 "brought the open window to the front" 였다. 실제 사용에서는 palmar 페이지가 그
-   창이라 맞게 동작한다; 제목만으로 고르는 한계를 적어 둔다.
+3. **`raise_windows_window` 는 "palmar" 가 제목에 든 Chromium 계열 창이면 다 들었다** — ~~안 고쳤다~~
+   **2026-12-07 에 고쳤다**(아래). 이 저장소 이름이 제목에 든 **Electron 앱 창**(Chromium 클래스)이 앞으로
+   왔다. 둘째 `palmar` 의 출력이 그래서 "brought the open window to the front" 였다.
 4. **윈도우에서 브라우저에 넘기는 것은 `http://localhost:PORT/once?n=…`** 다(`file://` 대역 아님).
    시험의 `opened_the_address` 가 플랫폼별로 그걸 본다. 30초 안에 몇 번이든 302 → `/?k=`.
 5. **드롭 검색은 윈도우에서 C: 전체를 훑는다** — `volume_tops` 가 모든 고정 드라이브를 돌려주므로.
    2026-09-18 의 결정(D: 의 파일)대로다; "홈 밖은 아직 안 훑는다" 시험은 윈도우에서 성립하지 않아 스킵.
 6. **`dev/win-daemon-probe.py` 가 멈춘다** — 출력 없이 매달려 있었고 죽이니 exit 255. 안 들여다봤다.
+   → 2026-12-07 에 **지웠다**(아래).
 7. 체크아웃 안에 `Microsoft\Windows\PowerShell\ModuleAnalysisCache` 가 한 번 생겼다(22:12, 첫 판).
    어느 시험인지 못 짚었다 — 이후 세 판에서는 안 생겼다. 지웠다.
 8. **뷰어가 CRLF 파일의 줄 끝 `\r` 을 글자로 남긴다** — 안 고쳤다. `app.js` 의 텍스트 뷰어는 `"\n"`
@@ -595,7 +600,37 @@ WhereAPaneIsNow · WhatRunsInAPane · AMessageFromInsideAPane) · install.sh 모
 
 ### 하지 않은 것
 
-- `tests.yml` 에 `windows-latest` 를 더하지 않았다 — 사람이 정한다(위 "시험 매트릭스").
+- ~~`tests.yml` 에 `windows-latest` 를 더하지 않았다 — 사람이 정한다(위 "시험 매트릭스").~~ 다음 날 넣었다.
 - 창(`app/`)은 빌드하지 않았다. 러스트 툴체인이 없고, 윈도우 창은 WebView2 라 별도 확인이다.
 - 손으로 봐야 하는 것(터미널에 글자가 제대로 그려지는가, 한글 입력)은 **이번에 보지 않았다.**
+
+## 2026-12-07: 전날 남긴 넷 중 셋을 사용자가 정했다
+
+전날 "사람이 정할 것" 으로 남긴 네 가지 중 뷰어의 CRLF 처리(위 8번)만 빼고 진행하라고 했다. 같은
+데스크탑(Windows 10, Python 3.9.7)에서.
+
+**1. `tests.yml` 에 `windows-latest` 가 들어갔다.** 위 "이식이 끝나면 따라오는 것 — 시험 매트릭스" 에
+적은 대로. 파이썬은 3.13 하나(맥과 같은 이유). 스킵 상한 `win_skips` 는 데스크탑 수치이고 **러너의 첫
+판은 이 커밋을 밀어야 나온다** — 이 문서를 쓰는 시점에는 아직 안 돌았다. 다르게 나오면 그 단계가 이름을
+찍어 주니 그걸 보고 상한을 고친다.
+
+**2. `raise_windows_window` 가 창을 쥔 프로세스까지 본다.** `is_palmar_window(title, cls, exe)` —
+클래스 `Chrome_WidgetWin_1`, 제목에 palmar, **그리고** 창을 쥔 프로세스의 실행 파일이 `CHROMIUMS` 의
+`win` 열(chrome.exe · brave.exe · msedge.exe) 중 하나. 프로세스는 `GetWindowThreadProcessId` →
+`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `QueryFullProcessImageNameW` 로 묻고, 못 물으면
+우리 창이 아니다. 실측(이 기계, 1회): 크롬을 `--app=data:text/html,<title>palmar</title>` 로 띄워 놓고
+보이는 창을 다 훑으니 제목에 palmar 가 든 창은 둘 — 그 크롬 창(chrome.exe)과 열려 있던 Edge 창
+(msedge.exe), 둘 다 우리 것으로 판정. 전날 올라왔던 Electron 앱 창은 이 시점엔 제목에 palmar 가 없어
+목록에 없었고, 그 경우는 `test_pure.TheWindowInFront` 에 실행 파일 경로를 박아 적어 두었다(Claude.exe
+→ 아니다; 시험 둘을 더해 test_pure 는 186개, 스킵 2). 창(`app/`, WebView2)은 전에도 이 클래스가 아니라 여기 안 걸렸고 IPC 로 스스로 앞에 온다 —
+바뀐 것 없다.
+
+**3. `dev/win-daemon-probe.py` 를 지웠다.** 2026-09 에 윈도우에서 아무것도 못 돌 때 "벽을 순서대로
+찍으려고" 쓴 것이고, 네 스위트가 윈도우에서 도는 지금은 역할이 끝났다. `windows-conpty.yml` 의 "how far
+does the daemon get" 단계와 `paths` 줄도 뺐다. 그 스크립트에만 있던 확인 하나 — **`cwd_of` 가 ConPty
+안의 `cd` 를 따라오는가** — 는 `test_daemon.WhereAPaneIsNow.test_it_follows_a_cd` 가 윈도우에서는
+`cmd.exe` 를 ConPty 에 띄워 하도록 바꿔 옮겼다(실측: 통과, 0.8초). 그래서 **test_daemon 의 윈도우
+스킵은 17 → 16** 이다.
+
+**하지 않은 것**: 뷰어의 CRLF `\r`(위 8번) — 사용자가 빼라고 했다. 러너 첫 판은 밀고 나서 본다.
 

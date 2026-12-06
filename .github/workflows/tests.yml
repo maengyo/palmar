@@ -8,13 +8,13 @@
 # **On every push and every pull request.** The other two workflows here are manual because they
 # cost Windows minutes or build Rust; this is the one thing that should never wait to be asked for.
 #
-# **Two operating systems here; the third runs, but not here yet.** Linux is where most people will
-# run the daemon; macOS is this project's floor for "no install at all" (`/usr/bin/python3` is 3.9.6
-# there) and the only place the window's WKWebView build is checked. **Windows is not in this matrix.**
-# The suites first ran on a real Windows desktop on 2026-12-06 (`docs/windows.md` has the counts and
-# what each one needed); a `windows-latest` row is a separate step — its `skips` cap has to come from
-# a first run on a runner, and the steps below are bash heredocs, which a Windows runner does not
-# default to. Until then `windows-conpty.yml` is the whole of Windows in CI.
+# **Three operating systems.** Linux is where most people will run the daemon; macOS is this
+# project's floor for "no install at all" (`/usr/bin/python3` is 3.9.6 there) and the only place the
+# window's WKWebView build is checked; Windows joined on 2026-12-07 (user), the day after the suites
+# first ran on a real Windows desktop (`docs/windows.md` has the counts and what each one needed).
+# The steps below are bash — `defaults.run.shell` says so, because a Windows runner's default is
+# pwsh and these are heredocs — and the Windows `skips` caps are the desktop's counts, which the
+# first runner run either confirms or corrects (the step prints every skipped name).
 #
 # **What still has no coverage anywhere: WebKit.** These tests drive Chrome, so they exercise Blink —
 # on Linux, on macOS, and in the Windows app's WebView2 too. The window built by `app/` uses
@@ -35,8 +35,12 @@ jobs:
     name: ${{ matrix.suite.name }} · ${{ matrix.os }} ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     # macOS pays for a `cargo check` of wry and tao that Linux skips for want of WebKitGTK headers,
-    # and that dependency tree is not small. Four minutes of tests, the rest is Rust.
+    # and that dependency tree is not small. Four minutes of tests, the rest is Rust. On Windows the
+    # browser suite alone was 706 seconds on a desktop (2026-12-06, one run).
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash         # the steps are heredocs; a Windows runner would otherwise hand them to pwsh
     # **Three suites, run beside each other rather than one after the other.** Measured 2026-09-19:
     # the browser tests are 394 of the 525 seconds and the other four modules are 131 between them, so
     # in one job the wall clock is their sum and split it is the larger of the two. The runner minutes
@@ -55,7 +59,7 @@ jobs:
         # (daemon.py refuses to start below it); 3.13 is what a current machine has. macOS is
         # deliberately unpinned: there is no ABI reason to hold it still the way app-linux.yml holds
         # glibc, and we want to hear about a new macOS breaking us.
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
         # `floor` is the count below which the run is a green nothing — see "how many actually ran".
         # `skips` is how many are expected to skip themselves on a runner with no window built.
@@ -64,14 +68,21 @@ jobs:
         # (2026-09-21). Raising it is the answer; the cap is there so a test cannot go quiet, not so
         # that it can never be added. Nine since `--list`/`--close`: a folder reached through a link
         # is how a Mac's temporary HOME looks, and a Linux runner has none (2026-10-15).
+        # `win_skips` is the same ceiling on Windows, where the tests that drive /bin/bash, FIFOs,
+        # SIGHUP, ps/lsof, POSIX modes or install.sh skip with their reason in the message. The
+        # numbers are what a Windows 10 desktop showed on 2026-12-06 and -07 (one full run of each
+        # suite; daemon went from 17 to 16 when the cwd_of test learned ConPty); the desktop had no
+        # WSL distribution and the runner has no WSL at all, so a difference, if any, shows up here
+        # by name.
         suite:
-          - { name: browser, mods: "tests.test_browser",                            floor: 175, skips: 0 }
-          - { name: daemon,  mods: "tests.test_daemon",                             floor: 115, skips: 0 }
-          - { name: rest,    mods: "tests.test_pure tests.test_app tests.test_install", floor: 155, skips: 9 }
+          - { name: browser, mods: "tests.test_browser",                            floor: 175, skips: 0, win_skips: 2 }
+          - { name: daemon,  mods: "tests.test_daemon",                             floor: 115, skips: 0, win_skips: 16 }
+          - { name: rest,    mods: "tests.test_pure tests.test_app tests.test_install", floor: 155, skips: 9, win_skips: 32 }
         exclude:
           # One Python on macOS is enough — what it adds over Linux is the OS, not the interpreter,
-          # and 3.9 there is the same 3.9 the ubuntu job already runs.
+          # and 3.9 there is the same 3.9 the ubuntu job already runs. Windows likewise.
           - { os: macos-latest, python: "3.9" }
+          - { os: windows-latest, python: "3.9" }
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4
@@ -124,6 +135,10 @@ jobs:
           # Turns "no Chrome, skip the browser tests" into a failure. On a runner that is a broken image,
           # not a machine without a browser.
           PALMAR_REQUIRE_BROWSER: "1"
+          # Windows writes a pipe in the ANSI code page (cp1252 on a runner), and `-v` prints each
+          # test's docstring, some of which are Korean — one such character would end the run with
+          # UnicodeEncodeError before the tests did. Linux and macOS are UTF-8 already.
+          PYTHONIOENCODING: utf-8
         run: |
           set -o pipefail
           python -m unittest -v ${{ matrix.suite.mods }} 2>&1 | tee tests.log
@@ -137,17 +152,19 @@ jobs:
       # the one thing it is here for (2026-09-19). Each suite carries its own now, set a little under
       # what it really ran on 2026-09-19 (browser 183, daemon 120, rest 164).
       #
-      # **Every expected skip is in the `rest` suite**, which is why the other two allow none at all —
-      # a browser test that skips itself there is now a failure, which is what PALMAR_REQUIRE_BROWSER
-      # was always trying to say.
+      # **On Linux and macOS every expected skip is in the `rest` suite**, which is why the other two
+      # allow none at all there — a browser test that skips itself is a failure, which is what
+      # PALMAR_REQUIRE_BROWSER was always trying to say.
       #   test_app      FindingTheDaemon (3) and Builds.test_it_compiles — no window built in a checkout
       #   test_install  one, for the same reason
       # On macOS `test_it_compiles` **runs** — WKWebView needs no dev package, so that is where the
       # window's Rust is checked. The cap sits a little above so an added test does not fail the build
       # for being new; the names are printed either way, which is what makes tightening it cheap.
+      # On Windows each suite has its own cap (`win_skips`): the skips are the POSIX-only tests, and
+      # `docs/windows.md` lists them with the reason each gives.
       - name: how many actually ran
         env:
-          CAP: ${{ matrix.suite.skips }}
+          CAP: ${{ runner.os == 'Windows' && matrix.suite.win_skips || matrix.suite.skips }}
           FLOOR: ${{ matrix.suite.floor }}
         run: |
           python - <<'PY'

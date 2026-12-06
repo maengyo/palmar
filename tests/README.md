@@ -38,9 +38,9 @@
 크롬이 `--disable-gpu` 로 돌아 소프트웨어로 그린다. **합성(compositing)에 관한 것은 원리상 안
 보인다** — #17 의 끄는 자국이 그것이다. 빠뜨린 게 아니라 이 방법으로는 못 본다.
 
-윈도우에서는 돈다 — 2026-12-06 에 실제 윈도우 데스크탑에서 처음 돌렸다(숫자와 고친 것은
-`docs/windows.md`). **CI 매트릭스에는 아직 없다**; `windows-latest` 를 더할지는 사람이 정한다.
-윈도우에서 돌릴 때 알아둘 것: `tests.helpers` 가 `HOME` 과 함께 `USERPROFILE` 도 임시 폴더로
+윈도우에서도 돈다 — 2026-12-06 에 실제 윈도우 데스크탑에서 처음 돌렸고(숫자와 고친 것은
+`docs/windows.md`), 2026-12-07 부터 `tests.yml` 의 `windows-latest` 줄이 매 push 마다 돌린다(스킵
+상한은 `win_skips`). 윈도우에서 돌릴 때 알아둘 것: `tests.helpers` 가 `HOME` 과 함께 `USERPROFILE` 도 임시 폴더로
 준다(`Path.home()` 이 윈도우에서 읽는 것은 후자다). 가짜 브라우저·앱은 `.cmd` 로 쓰인다
 (`tests.helpers.recorder`). 자식 프로세스의 출력은 전부 `encoding="utf-8"` 로 읽는다 — 한글
 윈도우의 콘솔 코드페이지(cp949)로는 데몬 출력의 em dash 가 깨진다.
