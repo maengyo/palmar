@@ -106,9 +106,16 @@ if ($onWindows) {
   Step 'asking wsl what it has' {
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
     if (-not $wsl) { Say '  wsl          not installed'; return }
-    $distros = & wsl.exe -l -q 2>$null
-    $names = ($distros | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() }) -join ', '
-    if ($names) { Say ("  wsl          {0}" -f $names) } else { Say '  wsl          present, no distribution installed' }
+    # **wsl.exe speaks UTF-16.** PowerShell decodes a native command's output with the console's code
+    # page (cp949 on a Korean Windows, cp1252 elsewhere), so every other byte came out as a NUL and
+    # the "names" were `U b u n t u` -- or, with no distribution installed, the whole of wsl.exe's
+    # usage text spread one letter per line across the report (user's machine, 2026-12-06). Read it
+    # as what it is, and believe the exit code: 1 is "nothing installed" with help text on stdout.
+    $prev = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = [Text.Encoding]::Unicode; $distros = @(& wsl.exe -l -q 2>$null); $code = $LASTEXITCODE }
+    finally { [Console]::OutputEncoding = $prev }
+    $names = ($distros | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[\w.\-]+$' }) -join ', '
+    if ($code -eq 0 -and $names) { Say ("  wsl          {0}" -f $names) } else { Say '  wsl          present, no distribution installed' }
   }
 }
 
