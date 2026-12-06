@@ -5346,11 +5346,22 @@ def once_from_daemon(url: str) -> str:
         return ""
 
 
-def is_palmar_window(title: str, cls: str) -> bool:
+#: The executables of the browsers app mode opens on Windows (the `win` column of CHROMIUMS), by
+#: basename, lower-case. A window is palmar's only if one of these owns it — see is_palmar_window.
+CHROMIUM_EXES = frozenset(row[2].rsplit("\\", 1)[-1].lower() for row in CHROMIUMS)
+
+
+def is_palmar_window(title: str, cls: str, exe: str) -> bool:
     """A top-level window that is palmar's page in a Chromium (app mode, an installed app, a tab):
-    the class every Chromium window has, and the page's title — "palmar", or with the badge in
-    front of it. The terminal that ran `palmar` may be titled palmar too; its class is not this."""
-    return cls == "Chrome_WidgetWin_1" and "palmar" in (title or "").lower()
+    the class every Chromium window has, the page's title — "palmar", or with the badge in front of
+    it — and **a browser of ours owning it**, `exe` being the basename of the owning process's
+    image. The terminal that ran `palmar` may be titled palmar too; its class is not this. Any
+    Electron program is a Chromium too, with the same window class, and one whose title happened to
+    carry the word (a desktop app with this repository open) was brought to the front instead of the
+    page (2026-12-06, on a real desktop, twice). Its image is not chrome.exe, msedge.exe or
+    brave.exe, which is what settles it; '' (the process could not be asked) is a no."""
+    return (cls == "Chrome_WidgetWin_1" and "palmar" in (title or "").lower()
+            and (exe or "").rsplit("\\", 1)[-1].lower() in CHROMIUM_EXES)
 
 
 def raise_windows_window() -> bool:
@@ -5360,9 +5371,31 @@ def raise_windows_window() -> bool:
         import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32          # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32      # type: ignore[attr-defined]
     except (ImportError, AttributeError, OSError):
         return False
     found = []
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+    def image_of(hwnd) -> str:
+        """The full path of the executable behind a window, '' when it will not say. Limited
+        query rights are enough for QueryFullProcessImageNameW and are granted across integrity
+        levels, which a browser the person launched is not above anyway."""
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return ""
+            return buf.value
+        finally:
+            kernel32.CloseHandle(h)
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
     def each(hwnd, _):
@@ -5375,7 +5408,9 @@ def raise_windows_window() -> bool:
         user32.GetWindowTextW(hwnd, title, n + 1)
         cls = ctypes.create_unicode_buffer(64)
         user32.GetClassNameW(hwnd, cls, 64)
-        if is_palmar_window(title.value, cls.value):
+        # The class and title first: they are two cheap calls, and asking the process is not.
+        if cls.value == "Chrome_WidgetWin_1" and "palmar" in title.value.lower() \
+                and is_palmar_window(title.value, cls.value, image_of(hwnd)):
             found.append(hwnd)
         return True
 

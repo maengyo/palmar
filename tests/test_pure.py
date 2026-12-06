@@ -2276,15 +2276,30 @@ class WhoElseCanRead(unittest.TestCase):
 
 class TheWindowInFront(unittest.TestCase):
     """`palmar` while palmar is open brings that window forward. On Windows the window is found by
-    class and title — the class every Chromium window has, and the page's title with or without the
-    badge; the terminal that ran `palmar` is titled palmar too, and is not it."""
+    class, title and owner — the class every Chromium window has, the page's title with or without
+    the badge, and a browser app mode would have opened; the terminal that ran `palmar` is titled
+    palmar too, and is not it."""
+
+    CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
     def test_which_window_is_palmars(self):
-        self.assertTrue(D.is_palmar_window("palmar", "Chrome_WidgetWin_1"))
-        self.assertTrue(D.is_palmar_window("(2) palmar", "Chrome_WidgetWin_1"))
-        self.assertFalse(D.is_palmar_window("palmar", "CASCADIA_HOSTING_WINDOW_CLASS"), "Windows Terminal running `palmar`")
-        self.assertFalse(D.is_palmar_window("GitHub - Google Chrome", "Chrome_WidgetWin_1"))
-        self.assertFalse(D.is_palmar_window("", "Chrome_WidgetWin_1"))
+        self.assertTrue(D.is_palmar_window("palmar", "Chrome_WidgetWin_1", self.CHROME))
+        self.assertTrue(D.is_palmar_window("(2) palmar", "Chrome_WidgetWin_1", self.CHROME))
+        self.assertTrue(D.is_palmar_window("palmar", "Chrome_WidgetWin_1", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"))
+        self.assertTrue(D.is_palmar_window("palmar", "Chrome_WidgetWin_1", "MSEDGE.EXE"), "a bare basename, any case")
+        self.assertFalse(D.is_palmar_window("palmar", "CASCADIA_HOSTING_WINDOW_CLASS", r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0\WindowsTerminal.exe"), "Windows Terminal running `palmar`")
+        self.assertFalse(D.is_palmar_window("GitHub - Google Chrome", "Chrome_WidgetWin_1", self.CHROME))
+        self.assertFalse(D.is_palmar_window("", "Chrome_WidgetWin_1", self.CHROME))
+
+    def test_an_electron_window_with_the_word_in_its_title_is_not(self):
+        """Measured 2026-12-06: a desktop app built on Electron had this repository's folder open,
+        so its title carried "palmar", and its class is Chrome_WidgetWin_1 like every Chromium's.
+        The second `palmar` brought *that* to the front. The owning image is what tells them apart."""
+        self.assertFalse(D.is_palmar_window("palmar — Claude", "Chrome_WidgetWin_1", r"C:\Users\me\AppData\Local\Programs\Claude\Claude.exe"))
+        self.assertFalse(D.is_palmar_window("palmar", "Chrome_WidgetWin_1", ""), "a process that could not be asked is not assumed to be ours")
+
+    def test_the_browsers_are_the_ones_app_mode_opens(self):
+        self.assertEqual(D.CHROMIUM_EXES, frozenset({"chrome.exe", "brave.exe", "msedge.exe"}))
 
 
 if __name__ == "__main__":

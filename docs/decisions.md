@@ -683,7 +683,9 @@ stdout 의 마지막 줄이 주소라는 계약(protocol.md)은 그대로다.
 이제 두 번째 `palmar` 는 데몬에게 `POST /api/focus` 로 묻고, 데몬은 열린 페이지 전부에 `focus` 를 방송한다
 (페이지는 `window.focus()`, palmar 의 창은 IPC 로 `set_focus`). 브라우저는 페이지가 앞으로 나오겠다는 요청을
 대개 무시하므로 OS 에도 청한다: 윈도우는 **타이핑한 그 프로세스**에서 `EnumWindows` 로 Chromium 창(클래스
-`Chrome_WidgetWin_1`, 제목에 palmar)을 찾아 `SetForegroundWindow` — 분리된 자식엔 그 권한이 없다; 맥은 창을
+`Chrome_WidgetWin_1`, 제목에 palmar, **그리고 창을 쥔 프로세스가 chrome·msedge·brave 중 하나** — 2026-12-07
+에 더했다. Electron 앱도 같은 클래스라 제목에 palmar 가 든 다른 앱 창이 올라왔었다, `docs/windows.md`)을
+찾아 `SetForegroundWindow` — 분리된 자식엔 그 권한이 없다; 맥은 창을
 쥔 앱을 `open` 으로 활성화; 리눅스는 `wmctrl` 이 있으면; WSL 은 윈도우 셸의 `AppActivate`. 설치한 앱(PWA)은
 매니페스트의 `launch_handler: focus-existing` 이 같은 일을 한다. 열린 페이지가 없으면 여느 때처럼 창을 열고,
 `palmar --new` 는 언제나 하나 더 연다.
