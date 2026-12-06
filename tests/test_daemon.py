@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -1368,20 +1369,28 @@ class WhereAPaneIsNow(unittest.TestCase):
     if the creation cwd were being returned by accident."""
 
     def test_it_follows_a_cd(self):
+        """On a POSIX pty with /bin/sh; on Windows in a ConPty with cmd.exe, reading the PEB. The
+        Windows half lived in dev/win-daemon-probe.py until 2026-12-07, when that probe went."""
         from palmar import daemon as dm
         box = tempfile.mkdtemp(prefix="palmar-cwd-")
         self.addCleanup(shutil.rmtree, box, ignore_errors=True)
         want = os.path.join(box, "moved")
         os.makedirs(want)
-        pty = __import__("palmar.posixpty", fromlist=["PosixPty"]).PosixPty() \
-            if sys.platform != "win32" else None
-        if pty is None:
-            self.skipTest("this class drives a POSIX pty; the Windows path is dev/win-daemon-probe.py")
-        pty.spawn(["/bin/sh"], cwd=box, rows=24, cols=80)
-        self.addCleanup(pty.close)
-        self.addCleanup(pty.kill)
+        if WIN:
+            pty = __import__("palmar.conpty", fromlist=["ConPty"]).ConPty()
+            pty.spawn(["cmd.exe"], cwd=box, rows=24, cols=80)
+            self.addCleanup(pty.close)                   # kills the job and unblocks the reader
+            # Somebody has to take what the console prints, or a full pipe stalls the shell.
+            threading.Thread(target=lambda: all(pty.read() for _ in iter(int, 1)), daemon=True).start()
+            command = 'cd /d "%s"\r' % want
+        else:
+            pty = __import__("palmar.posixpty", fromlist=["PosixPty"]).PosixPty()
+            pty.spawn(["/bin/sh"], cwd=box, rows=24, cols=80)
+            self.addCleanup(pty.close)
+            self.addCleanup(pty.kill)
+            command = "cd '%s'\n" % want
         time.sleep(0.4)
-        pty.write(("cd '%s'\n" % want).encode())
+        pty.write(command.encode())
         seen = None
         end = time.time() + 10
         while time.time() < end:
@@ -1450,7 +1459,7 @@ class TheBoardLivesOnTheDaemon(unittest.TestCase):
         self.assertIn("layout_rev", hello)
         # And which pty the panes run on (2026-11-02): "conpty" on Windows, where xterm has to be
         # told that the stream is ConPTY's repaint and not the program's bytes; "posix" everywhere
-        # else. This runs on macOS and Linux only until #29 (see .github/workflows/tests.yml).
+        # else. Both sides run in CI since windows-latest joined tests.yml (2026-12-07).
         self.assertEqual(hello["pty"], "conpty" if sys.platform == "win32" else "posix")
 
     def test_every_other_browser_hears_about_a_save(self):

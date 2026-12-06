@@ -26,7 +26,6 @@ on:
       - "palmar/conpty.py"
       - "dev/conpty-check.py"
       - "install.ps1"
-      - "dev/win-daemon-probe.py"
       - "palmar/daemon.py"
       - "palmar/locking.py"
       - ".github/workflows/windows-conpty.yml"
@@ -66,14 +65,11 @@ jobs:
 
       # No pip install of anything: this half of the port is ctypes against kernel32, which is the
       # whole point of writing it.
-      # **The machine orders the remaining work.** docs/windows.md lists 41 platform-bound sites,
-      # but a list is not a sequence -- what matters is which one stops the process first. This walks
-      # the real start-up path with the development hatch set and prints the walls in the order they
-      # are hit. continue-on-error: hitting a wall is the measurement, not a broken build.
-      - name: how far does the daemon get
-        continue-on-error: true
-        run: python dev/win-daemon-probe.py
-
+      #
+      # `dev/win-daemon-probe.py` ran here until 2026-12-07 ("how far does the daemon get"). It was
+      # written to order the port's work while nothing else could run on Windows; the four suites
+      # run on `windows-latest` in tests.yml now, and the probe had started to hang on a real desktop
+      # (2026-12-06, no output, exit 255 when killed), so it was removed rather than repaired.
       - name: conpty
         env:
           CONPTY_WATCHDOG: "120"
