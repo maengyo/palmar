@@ -16,6 +16,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import tempfile
 import time
 import urllib.request
 
@@ -27,9 +28,26 @@ CHROME_PATHS = (
     "/usr/bin/chromium-browser",
     "/opt/google/chrome/chrome",
     "/snap/bin/chromium",
+) + tuple(
+    # **Windows keeps Chrome in three places and none of them is on PATH.** The per-machine install
+    # goes under Program Files (x86) on a 64-bit Windows 10 as often as under Program Files, and the
+    # per-user one under %LOCALAPPDATA%. On the first real Windows desktop this suite met (2026-12-06)
+    # Chrome was installed and every browser test skipped itself. Edge is the same engine behind the
+    # same protocol and is on every Windows, so it closes the list: a Windows with no Chrome is not a
+    # machine without a browser.
+    os.path.join(base, *rest)
+    for base in (os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+                 os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                 os.environ.get("LOCALAPPDATA", ""))
+    if base
+    for rest in (("Google", "Chrome", "Application", "chrome.exe"),)
+) + tuple(
+    os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe")
+    for base in (os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                 os.environ.get("PROGRAMFILES", r"C:\Program Files"))
 )
 #: Names to look for on PATH when none of the fixed paths hit. A runner image can put it anywhere.
-CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+CHROME_NAMES = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge")
 
 
 def chrome_path():
@@ -148,7 +166,10 @@ class Browser:
 
     def __init__(self, width=1400, height=860, scrollbars=False):
         self.port = free_port()
-        self.profile = "/tmp/palmar-test-cdp-%d" % self.port
+        # The system's temp directory, not a literal `/tmp`: on Windows Chrome given
+        # `--user-data-dir=/tmp/...` exits at once without a word, and every class here then
+        # waited out the 40s and said "chrome did not come up" (measured 2026-12-06, 22 of 22).
+        self.profile = os.path.join(tempfile.gettempdir(), "palmar-test-cdp-%d" % self.port)
         self.exe = chrome_path()
         self.proc = None
         self.ws = None

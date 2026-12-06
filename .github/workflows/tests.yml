@@ -8,12 +8,13 @@
 # **On every push and every pull request.** The other two workflows here are manual because they
 # cost Windows minutes or build Rust; this is the one thing that should never wait to be asked for.
 #
-# **Two operating systems, and the third cannot run yet.** Linux is where most people will run the
-# daemon; macOS is this project's floor for "no install at all" (`/usr/bin/python3` is 3.9.6 there)
-# and the only place the window's WKWebView build is checked. **Windows is absent on purpose** —
-# `palmar/daemon.py` raises SystemExit on `win32` above its own imports, so not one test in this
-# suite can even import it there. That is not an oversight in this file, it is #29; `docs/windows.md`
-# holds what is already measured. Until the port lands, `windows-conpty.yml` is the whole of Windows.
+# **Two operating systems here; the third runs, but not here yet.** Linux is where most people will
+# run the daemon; macOS is this project's floor for "no install at all" (`/usr/bin/python3` is 3.9.6
+# there) and the only place the window's WKWebView build is checked. **Windows is not in this matrix.**
+# The suites first ran on a real Windows desktop on 2026-12-06 (`docs/windows.md` has the counts and
+# what each one needed); a `windows-latest` row is a separate step — its `skips` cap has to come from
+# a first run on a runner, and the steps below are bash heredocs, which a Windows runner does not
+# default to. Until then `windows-conpty.yml` is the whole of Windows in CI.
 #
 # **What still has no coverage anywhere: WebKit.** These tests drive Chrome, so they exercise Blink —
 # on Linux, on macOS, and in the Windows app's WebView2 too. The window built by `app/` uses

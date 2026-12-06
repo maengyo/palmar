@@ -11,6 +11,7 @@ in software, so the drag trail in #17 is invisible to this file by construction,
 from __future__ import annotations
 
 import json
+import pathlib
 import urllib.parse
 import os
 import sys
@@ -30,7 +31,7 @@ def motion_on(b):
     prefers-reduced-motion — so a test that is *about* a motion says so, rather than passing on
     Linux and failing on the Mac (CI, 2026-11-03: four of them did)."""
     b.ws.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
-from tests.helpers import Daemon, WS
+from tests.helpers import Daemon, WS, recorder
 
 
 @unittest.skipIf(chrome_path() is None, "no Chrome on this machine")
@@ -903,6 +904,9 @@ class RestoreCard(unittest.TestCase):
         prints nothing was never sampled before the save. The snapshot samples what is in front now,
         so a clean stop records it whatever the tick has or has not done. That a name outlives the
         program ending is `test_daemon.WhatAPaneWasFor`'s to check."""
+        if sys.platform == "win32":
+            self.skipTest("drives /bin/bash and reads the foreground command; Windows has no foreground "
+                          "command to read (test_daemon.WhatRunsInAPane skips for the same reason)")
         with Daemon(shell="/bin/bash") as d:
             from tests.helpers import WS
             s = d.open_pane(name="api")
@@ -4604,22 +4608,31 @@ class AConPtyStreamIsReadAsOne(unittest.TestCase):
     clears of its own — and xterm has an option for exactly that (`windowsPty`). hello says which
     pty the daemon has, and a terminal is built with the option when it is ConPTY's."""
 
+    def backend_of(self, b, name):
+        # xterm's own default for the option is `{}`, so it is the backend that must be absent.
+        return b.ev("(()=>{const t=[...window.palmar.tiles.values()].find(t=>t.s.name===%s);"
+                    " return ((t.term.options.windowsPty||{}).backend)||null;})()" % json.dumps(name))
+
     def test_the_option_follows_what_hello_said(self):
+        """Both kinds are built on every platform: the daemon's own first, then the other one by
+        setting what hello would have said. On a Windows host the daemon's own is ConPTY (the first
+        run there, 2026-12-06, read 'conpty' where this expected 'posix')."""
+        own = "conpty" if sys.platform == "win32" else "posix"
+        other = "posix" if own == "conpty" else "conpty"
         with Daemon() as d, Browser() as b:
             b.open(d.url)
             time.sleep(1.5)
-            self.assertEqual(b.ev("window.palmar.ptyKind()"), "posix", "a POSIX daemon was not read as one")
-            d.open_pane(name="posix")
+            self.assertEqual(b.ev("window.palmar.ptyKind()"), own, "the daemon's pty was not read as what hello said")
+            d.open_pane(name=own)
             time.sleep(2)
-            # xterm's own default for the option is `{}`, so it is the backend that must be absent.
-            self.assertFalse(b.ev("(()=>{const t=[...window.palmar.tiles.values()][0]; return !!((t.term.options.windowsPty||{}).backend);})()"),
-                             "a POSIX pane was given the ConPTY option")
-            # What a Windows daemon's hello does to the next terminal built.
-            b.ev("window.palmar.setPtyKind('conpty')")
-            d.open_pane(name="conpty")
+            self.assertEqual(self.backend_of(b, own), "conpty" if own == "conpty" else None,
+                             "a %s pane was given the wrong option" % own)
+            # What the other daemon's hello does to the next terminal built.
+            b.ev("window.palmar.setPtyKind(%s)" % json.dumps(other))
+            d.open_pane(name=other)
             time.sleep(2)
-            opt = b.ev("(()=>{const t=[...window.palmar.tiles.values()].find(t=>t.s.name==='conpty'); return t.term.options.windowsPty || null;})()")
-            self.assertEqual((opt or {}).get("backend"), "conpty", "a ConPTY pane was not told so: %r" % (opt,))
+            self.assertEqual(self.backend_of(b, other), "conpty" if other == "conpty" else None,
+                             "a %s pane was given the wrong option" % other)
 
 
 @unittest.skipIf(chrome_path() is None, "no Chrome on this machine")
@@ -4980,7 +4993,10 @@ class Viewing(unittest.TestCase):
         cls.d = Daemon().start()
         cls.docs = os.path.join(cls.d.home, "docs")
         os.makedirs(cls.docs)
-        with open(os.path.join(cls.docs, "notes.md"), "w", encoding="utf-8") as fh:
+        # LF as written, not the platform's: through Windows' CRLF the viewer's first line read
+        # "# 메모\r" (2026-12-06) — the page splits on "\n" alone, which is its own finding
+        # (docs/windows.md), and this test is about the window, not the line ending.
+        with open(os.path.join(cls.docs, "notes.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("# 메모\nline two\nline three\n")
         cls.b = Browser().start()
         cls.b.open(cls.d.url)
@@ -5196,7 +5212,10 @@ class ViewerModes(unittest.TestCase):
     @classmethod
     def write(cls, name, text):
         p = os.path.join(cls.dir, name)
-        with open(p, "w", encoding="utf-8") as fh:
+        # The bytes as written here, not the platform's line ending: a drop is matched to the file on
+        # disk by its size, and "a,b\n1,2\n" written through Windows' CRLF is 10 bytes to the drop's 8
+        # (2026-12-06, the "found on disk" test).
+        with open(p, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         return p
 
@@ -5238,7 +5257,9 @@ class ViewerModes(unittest.TestCase):
         to the browser, a file let go on a page that does not accept it is *navigated to*: palmar
         replaced by the PDF, and the board with it."""
         path = self.write("dragged in.csv", "a,b\n1,2\n")
-        uri = "file://" + urllib.parse.quote(path)
+        # What Explorer or Finder would put in the uri-list: `file:///C:/...` on Windows, `file:///tmp/...`
+        # elsewhere. `"file://" + quote(path)` made `file://C%3A%5C...` of a Windows path (2026-12-06).
+        uri = pathlib.Path(path).as_uri()
         self.b.ev("[...window.palmar.tiles.values()].filter(t=>t.s.kind==='file').forEach(v=>v.close()); 1")
         r = self.b.ev("""(()=>{
           const S=document.getElementById('cv-scroll'), b=S.getBoundingClientRect();
@@ -5363,7 +5384,7 @@ class ViewerModes(unittest.TestCase):
         if not os.path.isdir(other):
             os.makedirs(other)
         b = os.path.join(other, "twin.csv")
-        with open(b, "w", encoding="utf-8") as fh:
+        with open(b, "w", encoding="utf-8", newline="\n") as fh:     # the same bytes as `a`, on Windows too
             fh.write(body)
         os.utime(b, (os.path.getatime(a), os.path.getmtime(a)))
         self.b.ev("[...window.palmar.tiles.values()].filter(t=>t.s.kind==='file').forEach(v=>v.close()); 1")
@@ -5561,13 +5582,8 @@ class AWindowWithoutTheNotificationAPI(unittest.TestCase):
     say so and stop. Now the daemon notifies for it (POST /api/notify), when hello says it can."""
 
     def test_the_bell_turns_on_and_the_daemon_says_it(self):
-        box = tempfile.mkdtemp(prefix="palmar-notify-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "said")
-        say = os.path.join(box, "say.sh")
-        with open(say, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(say, 0o755)
+        # A fake the platform can run: `.cmd` on Windows, sh elsewhere (tests.helpers.recorder).
+        say, note = recorder("palmar-notify-", "say", cleanup=self.addCleanup)
         d = Daemon(env={"PALMAR_NOTIFIER": say}).start()
         self.addCleanup(d.stop)
         b = Browser().start()

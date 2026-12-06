@@ -30,11 +30,17 @@
 실패한다(`test_browser` 에서 실제로 그랬다).
 
 **끄는 것은 `terminate` 로 한다.** 복구 파일은 종료 경로에서 쓰이므로 `SIGKILL` 로 죽이면 그
-길을 통째로 건너뛴다.
+길을 통째로 건너뛴다. 윈도우에서는 `terminate` 가 곧 `TerminateProcess` 라 같은 일이 벌어지므로,
+`Daemon.stop()` 이 거기서는 먼저 `POST /api/stop` 으로 끄고 안 끝나면 그때 `terminate` 한다.
 
 ## 여기서 볼 수 없는 것
 
 크롬이 `--disable-gpu` 로 돌아 소프트웨어로 그린다. **합성(compositing)에 관한 것은 원리상 안
 보인다** — #17 의 끄는 자국이 그것이다. 빠뜨린 게 아니라 이 방법으로는 못 본다.
 
-윈도우도 여기서 못 돈다. `.github/workflows/windows-probe.yml` 이 그쪽 몫이다(#29).
+윈도우에서는 돈다 — 2026-12-06 에 실제 윈도우 데스크탑에서 처음 돌렸다(숫자와 고친 것은
+`docs/windows.md`). **CI 매트릭스에는 아직 없다**; `windows-latest` 를 더할지는 사람이 정한다.
+윈도우에서 돌릴 때 알아둘 것: `tests.helpers` 가 `HOME` 과 함께 `USERPROFILE` 도 임시 폴더로
+준다(`Path.home()` 이 윈도우에서 읽는 것은 후자다). 가짜 브라우저·앱은 `.cmd` 로 쓰인다
+(`tests.helpers.recorder`). 자식 프로세스의 출력은 전부 `encoding="utf-8"` 로 읽는다 — 한글
+윈도우의 콘솔 코드페이지(cp949)로는 데몬 출력의 em dash 가 깨진다.

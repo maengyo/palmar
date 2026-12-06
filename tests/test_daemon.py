@@ -25,7 +25,40 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.helpers import Daemon, WS
+from tests.helpers import (Daemon, WS, home_env, recorder, failing_program, readable,
+                           outside_the_roots, pid_of_daemon_on)
+
+WIN = sys.platform == "win32"
+
+
+def opened_the_address(test, d, arg):
+    """What a browser was handed in place of the keyed address, checked both ways: it never carries
+    the key, and it really leads to this daemon. On a Mac or Linux that is a 0600 `file://` stand-in
+    with the address inside; on Windows, where a file cannot be handed across and argv is not readable
+    across accounts anyway, it is a `/once?n=` address the daemon honours for thirty seconds
+    (`launch_target`). The tests used to spell the POSIX half inline, and read the Windows half as a
+    failure (2026-12-06)."""
+    test.assertNotIn("k=", arg, "the key went onto the browser's command line: %r" % arg)
+    if WIN:
+        test.assertRegex(arg, r"^http://(localhost|127\.0\.0\.1):\d+/once\?n=",
+                         "the browser was handed something other than a one-time address: %r" % arg)
+        import http.client
+        u = urllib.parse.urlsplit(arg)
+        c = http.client.HTTPConnection(u.hostname, u.port, timeout=5)
+        c.request("GET", u.path + "?" + u.query)
+        r = c.getresponse()
+        r.read()
+        test.assertEqual(r.status, 302, "the daemon did not honour the one-time address it handed out")
+        test.assertEqual(r.getheader("Location"), "/?k=" + d.url.split("k=", 1)[1])
+        return
+    test.assertTrue(arg.startswith("file://"),
+                    "the browser was handed something other than the opening file: %r" % arg)
+    path = urllib.request.url2pathname(arg[len("file://"):])
+    test.assertEqual(os.stat(path).st_mode & 0o777, 0o600, "the opening file is readable by others")
+    with open(path, encoding="utf-8") as fh:
+        page = fh.read()
+    test.assertIn(d.url.strip(), page, "the opening file does not carry the daemon's own address")
+    test.assertIn("?k=", page, "the address inside carried no key")
 
 
 class Credentials(unittest.TestCase):
@@ -88,6 +121,8 @@ class Credentials(unittest.TestCase):
         self.assertEqual(st, 200)
 
     def test_neither_secret_is_world_readable(self):
+        if os.name == "nt":
+            self.skipTest("no POSIX modes here — the profile's ACL is the boundary (docs/windows.md)")
         for name in ("token", "key", "url"):
             mode = os.stat(os.path.join(self.d.run, name)).st_mode & 0o777
             self.assertEqual(mode, 0o600, "run/%s is %s" % (name, oct(mode)))
@@ -177,17 +212,19 @@ class Panes(unittest.TestCase):
     def test_a_pane_carries_no_other_pane_s_pty(self):
         """Fixed 2026-09-09: pty.fork hands back an inheritable fd, so every pane inherited the
         master of every pane opened before it — and could type into their shells."""
+        if WIN:
+            self.skipTest("ps and lsof; a ConPTY pane has no pty master to inherit (palmar/conpty.py)")
         made = [self.d.open_pane() for _ in range(4)]
         self.addCleanup(lambda: [self.d.delete("/api/sessions/" + s["id"]) for s in made])
         time.sleep(1.0)
         import subprocess
         dpid = self.d.proc.pid
-        ps = subprocess.run(["ps", "-eo", "pid,ppid"], capture_output=True, text=True).stdout
+        ps = subprocess.run(["ps", "-eo", "pid,ppid"], capture_output=True, encoding="utf-8", errors="replace").stdout
         kids = [l.split()[0] for l in ps.splitlines()[1:]
                 if len(l.split()) == 2 and l.split()[1] == str(dpid)]
         self.assertGreaterEqual(len(kids), 4)
         for pid in kids:
-            out = subprocess.run(["lsof", "-p", pid], capture_output=True, text=True).stdout
+            out = subprocess.run(["lsof", "-p", pid], capture_output=True, encoding="utf-8", errors="replace").stdout
             self.assertNotIn("/dev/ptmx", out,
                              "shell %s holds another pane's pty master" % pid)
 
@@ -231,6 +268,8 @@ class Directories(unittest.TestCase):
     def test_a_fifo_at_git_head_does_not_stop_the_daemon(self):
         """Listing runs on the event loop. A blocking open there freezes **every** pane, not one —
         measured at four seconds of a four-second alarm before the fix (2026-09-09)."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("Windows has no FIFOs in the filesystem namespace — nothing to defend against (NONBLOCK)")
         d = os.path.join(self.d.home, "trap")
         os.makedirs(os.path.join(d, ".git"))
         os.mkfifo(os.path.join(d, ".git", "HEAD"))
@@ -246,12 +285,16 @@ class Directories(unittest.TestCase):
         """The user asked to see the whole tree from `/`, but a terminal still opens only under a
         root (2026-09-11). Two different checks: resolve_dir for browsing, resolve_under_roots for
         opening."""
+        # The places outside every root: the top of the machine and a system folder. On Windows
+        # the top is a drive and `/` names whichever drive is current (tops()).
+        from palmar.daemon import tops
+        outside = (tops()[0], os.environ.get("SystemRoot", r"C:\Windows")) if WIN else ("/", "/usr", "/etc")
         # browse: reachable outside home
-        for p in ("/", "/usr", "/etc"):
-            st, _ = self.d.raw("GET", "/api/dirs?path=" + p)
+        for p in outside:
+            st, _ = self.d.raw("GET", "/api/dirs?path=" + urllib.parse.quote(p))
             self.assertEqual(st, 200, "browsing %s was refused" % p)
         # open: refused outside home
-        for p in ("/usr", "/etc", "/"):
+        for p in outside:
             st, _ = self.d.raw("POST", "/api/sessions", {"cwd": p})
             self.assertEqual(st, 400, "a terminal opened at %s" % p)
         # open: allowed under home
@@ -261,7 +304,8 @@ class Directories(unittest.TestCase):
     def test_the_root_list_leads_with_slash_and_names_home(self):
         r = self.d.get("/api/dirs")
         names = [e["name"] for e in r["entries"]]
-        self.assertEqual(names[0], "/", "the tree does not start at /")
+        from palmar.daemon import tops
+        self.assertEqual(names[0], tops()[0], "the tree does not start at the top of the machine")
         homes = [e for e in r["entries"] if e.get("home")]
         self.assertEqual(len(homes), 1, "home is not marked exactly once")
         # The daemon marks the resolved home; on macOS the temp home is a /var -> /private/var link.
@@ -276,6 +320,8 @@ class Directories(unittest.TestCase):
     def test_a_fifo_at_head_still_does_not_freeze_the_daemon_anywhere(self):
         """The 2026-09-11 decision opened browsing to any folder, so the freeze guard has to hold
         outside the roots too — read_meta is where it lives, and it did not change with the policy."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("Windows has no FIFOs in the filesystem namespace — nothing to defend against (NONBLOCK)")
         outside = os.path.realpath(os.path.join(self.d.home, "..", "palmar-test-fifo-out"))
         os.makedirs(os.path.join(outside, "proj", ".git"), exist_ok=True)
         fifo = os.path.join(outside, "proj", ".git", "HEAD")
@@ -341,7 +387,14 @@ class FindingAFileSomebodyDropped(unittest.TestCase):
         A pane's own folder would have been the obvious thing to add and adds nothing — a pane cannot
         be opened outside the roots at all. A **viewer** is not floored that way, so the folders files
         were opened from are the ones that widen it."""
-        out = tempfile.mkdtemp(prefix="palmar-elsewhere-")
+        if WIN:
+            # Every fixed drive is a volume top there (`volume_tops`), so a drop already sweeps all of
+            # C: and nothing writable on it is "outside the search" — the premise of this test, not a
+            # fault (user, 2026-09-18: a file on D: with the home on C: had to be found).
+            self.skipTest("on Windows every fixed drive is searched, so there is no folder the search has not reached")
+        out = outside_the_roots("palmar-elsewhere-")
+        if out is None:
+            self.skipTest("nowhere outside the roots can be written on this machine")
         try:
             docs = os.path.join(out, "docs")
             os.makedirs(docs)
@@ -370,7 +423,9 @@ class FindingAFileSomebodyDropped(unittest.TestCase):
         chose to leave it there (2026-09-18). The refusal has to say *that*, though: the same 400
         used to cover "that is not a file", and somebody reading it about a file goes looking for a
         fault that is not there."""
-        out = tempfile.mkdtemp(prefix="palmar-outside-")
+        out = outside_the_roots("palmar-outside-")
+        if out is None:
+            self.skipTest("nowhere outside the roots can be written on this machine")
         try:
             f = os.path.join(out, "outside.txt")
             with open(f, "w", encoding="utf-8") as fh:
@@ -475,8 +530,15 @@ class Restore(unittest.TestCase):
             w = WS(d, "/pty/%s?token=%s&cols=80&rows=24" % (sid, d.token))
             w.recv_json()
             row = lambda: [r for r in d.panes() if r["id"] == sid][0]
-            w.send(("printf '\\033]2;%s%s\\007'\r" % (D.TITLE_CWD, elsewhere)).encode(), opcode=0x2)
-            end = time.time() + 8
+            if WIN:
+                # The real route, on the machine it was built for: PowerShell's own `Set-Location`
+                # and the preamble's prompt saying where it went. First driven here 2026-12-06.
+                w.send(("Set-Location '%s'\r" % elsewhere.replace("'", "''")).encode(), opcode=0x2)
+                patience = 20                 # a PowerShell takes a few seconds to reach its first prompt
+            else:
+                w.send(("printf '\\033]2;%s%s\\007'\r" % (D.TITLE_CWD, elsewhere)).encode(), opcode=0x2)
+                patience = 8
+            end = time.time() + patience
             while time.time() < end and os.path.realpath(row()["cwd"]) != os.path.realpath(elsewhere):
                 time.sleep(0.25)
             w.close()
@@ -663,8 +725,8 @@ class Doctor(unittest.TestCase):
             d.open_pane()
             time.sleep(0.5)
             r = subprocess.run([PYTHON, "-m", "palmar", "--doctor", "--port", str(d.port)],
-                               cwd=REPO, env=dict(os.environ, HOME=d.home),
-                               capture_output=True, text=True, timeout=90)
+                               cwd=REPO, env=home_env(d.home),
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=90)
             out = r.stdout + r.stderr
             self.assertNotIn(d.token, out, "--doctor printed the token")
             self.assertNotIn(d.key, out, "--doctor printed the key")
@@ -681,14 +743,7 @@ class OpeningTheBrowser(unittest.TestCase):
 
     def recorder(self):
         """A fake browser. It records what it was given and exits."""
-        box = tempfile.mkdtemp(prefix="palmar-browser-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "argv")
-        opener = os.path.join(box, "opener.sh")
-        with open(opener, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(opener, 0o755)
-        return opener, note
+        return recorder(cleanup=self.addCleanup)
 
     def wait_for(self, path, secs=10):
         end = time.time() + secs
@@ -708,13 +763,7 @@ class OpeningTheBrowser(unittest.TestCase):
         with Daemon(env={"BROWSER": opener}, browser=True) as d:
             got = self.wait_for(note)
             self.assertIsNotNone(got, "the daemon never started $BROWSER")
-            self.assertNotIn("k=", got, "the key went onto the browser's command line")
-            self.assertTrue(got.strip().startswith("file://"), "the browser was handed something other than the opening file: %r" % got)
-            path = urllib.request.url2pathname(got.strip()[len("file://"):])
-            with open(path, encoding="utf-8") as fh:
-                page = fh.read()
-            self.assertIn(d.url.strip(), page, "the opening file does not carry the daemon's own address")
-            self.assertIn("?k=", page, "the address inside carried no key")
+            opened_the_address(self, d, got.strip())
 
     def test_no_browser_opens_nothing(self):
         """The flag the app (app/) passes, and what every test here uses."""
@@ -741,23 +790,16 @@ class TwoWaysIn(unittest.TestCase):
 
     def second_palmar(self, home, extra_env=None, args=()):
         from tests.helpers import PYTHON, REPO
-        env = dict(os.environ, HOME=home)
+        env = home_env(home)
         env.pop("LC_ALL", None)
         env["PALMAR_APP"] = "0"      # never the real window — the same rule as tests.helpers.Daemon
         env["PALMAR_CHROMIUM"] = "0"
         env.update(extra_env or {})
         return subprocess.run([PYTHON, "-m", "palmar"] + list(args), cwd=REPO,
-                              capture_output=True, text=True, timeout=40, env=env)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=40, env=env)
 
     def recorder(self):
-        box = tempfile.mkdtemp(prefix="palmar-browser-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "argv")
-        opener = os.path.join(box, "opener.sh")
-        with open(opener, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(opener, 0o755)
-        return opener, note
+        return recorder(cleanup=self.addCleanup)
 
     def test_a_second_start_opens_the_running_one(self):
         opener, note = self.recorder()
@@ -766,12 +808,21 @@ class TwoWaysIn(unittest.TestCase):
             self.assertEqual(r.returncode, 0, "a second palmar failed instead of attaching:\n" + r.stderr[-400:])
             # **stdout's last line is still the address** (docs/protocol.md) — the app reads on that.
             self.assertEqual(r.stdout.strip().splitlines()[-1], d.url)
-            time.sleep(0.4)
+            self.wait_for(note)
             self.assertTrue(os.path.exists(note), "it attached but opened nothing")
             with open(note) as fh:
                 got = fh.read()
-            self.assertNotIn("k=", got, "the key went onto the command line")
-            self.assertIn("file://", got, "the browser was not handed the opening file: %r" % got)
+            opened_the_address(self, d, got.strip().splitlines()[-1])
+
+    def wait_for(self, note, seconds=10):
+        """On POSIX the second `palmar` has opened the browser by the time it prints the address: the
+        fork does both in order. On Windows the detached child does the opening, and the process the
+        person typed into returns as soon as the running daemon's address looks fresh — which can be
+        a second or more before that child has imported and run the opener (2026-12-06, 0.4s was not
+        enough twice). So the note is waited for, not expected."""
+        end = time.time() + seconds
+        while time.time() < end and not os.path.exists(note):
+            time.sleep(0.1)
 
     def test_from_wsl_a_second_start_gets_an_address_the_daemon_honours(self):
         """On Windows and WSL the command line carries a short-lived address. A second `palmar` used to
@@ -781,7 +832,8 @@ class TwoWaysIn(unittest.TestCase):
         with Daemon() as d:
             r = self.second_palmar(d.home, {"BROWSER": opener, "WSL_DISTRO_NAME": "Ubuntu"})
             self.assertEqual(r.returncode, 0, r.stderr[-400:])
-            time.sleep(0.4)
+            self.wait_for(note)
+            self.assertTrue(os.path.exists(note), "it attached but opened nothing")
             with open(note) as fh:
                 argv = fh.read().split("\n")
             once = [a for a in argv if "/once" in a]
@@ -807,7 +859,12 @@ class TwoWaysIn(unittest.TestCase):
             r = self.second_palmar(d.home, {"BROWSER": opener})
             self.assertEqual(r.returncode, 0, r.stderr[-400:])
             self.assertEqual(r.stdout.strip().splitlines()[-1], d.url, "the address is still the last line")
-            self.assertIn("forward", r.stderr, "the printout should say the window was brought forward: " + r.stderr[-300:])
+            # Two spellings of the same line: "asked the N open pages to come forward" when only the
+            # pages could be told, "brought the open window to the front" when the OS was asked too
+            # — on Windows whenever a visible Chromium-class window has "palmar" in its title, and an
+            # Electron app with this repository's name in its title bar was enough (2026-12-06).
+            self.assertTrue("forward" in r.stderr or "to the front" in r.stderr,
+                            "the printout should say the window was brought forward: " + r.stderr[-300:])
             got = None
             for _ in range(5):
                 _, payload = w.recv()
@@ -903,10 +960,10 @@ class Stopping(unittest.TestCase):
 
     def palmar(self, home, *args):
         from tests.helpers import PYTHON, REPO
-        env = dict(os.environ, HOME=home)
+        env = home_env(home)
         env.pop("LC_ALL", None)
         return subprocess.run([PYTHON, "-m", "palmar", *args], cwd=REPO,
-                              capture_output=True, text=True, timeout=60, env=env)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=env)
 
     def test_nothing_running_is_not_an_error(self):
         """Asking a stopped thing to stop got what it asked for."""
@@ -982,13 +1039,7 @@ class TheAddress(unittest.TestCase):
     def test_opening_is_done_by_the_daemon(self):
         """**The key never crosses into the page for this.** The daemon opens it, which is also why
         it works on WSL, where the browser worth opening is on the Windows side."""
-        box = tempfile.mkdtemp(prefix="palmar-browser-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "argv")
-        opener = os.path.join(box, "opener.sh")
-        with open(opener, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(opener, 0o755)
+        opener, note = recorder(cleanup=self.addCleanup)
         with Daemon(env={"BROWSER": opener}) as d:
             self.assertEqual(d.raw("POST", "/api/address/open")[0], 204)
             end = time.time() + 10
@@ -996,16 +1047,11 @@ class TheAddress(unittest.TestCase):
                 time.sleep(0.1)
             self.assertTrue(os.path.exists(note), "nothing was opened")
             with open(note) as fh:
-                argv = fh.read().split("\n")
+                argv = [a for a in fh.read().split("\n") if a]
             # **Never the key on a command line** (review, 2026-09-15): the browser gets a 0600 file
             # that opens the address, and the address is inside that file only.
-            self.assertFalse(any("k=" in a for a in argv), "the key went onto the browser's command line: %r" % argv)
-            target = [a for a in argv if a.startswith("file://")]
-            self.assertTrue(target, "no file:// stand-in was handed to the browser: %r" % argv)
-            path = urllib.request.url2pathname(target[0][len("file://"):])
-            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, "the opening file is readable by others")
-            with open(path, encoding="utf-8") as fh:
-                self.assertIn(d.url, fh.read())
+            self.assertTrue(argv, "the browser was handed nothing")
+            opened_the_address(self, d, argv[-1])
 
     def test_it_refuses_the_wrong_methods(self):
         with Daemon() as d:
@@ -1034,10 +1080,17 @@ class WhatProtocolPromises(unittest.TestCase):
                             "`since` is not on the same clock as `created`")
 
     def test_quiet_is_how_long_since_it_last_printed(self):
+        """Polled rather than read once at 2.5s: bash prints its prompt at once, but PowerShell under
+        ConPTY takes about a second to, and one reading there came back exactly 1.5 (2026-12-06,
+        one run of four). What is promised is that it grows while nothing is printed."""
         with Daemon() as d:
             s = d.open_pane(name="silent")
-            time.sleep(2.5)
-            later = [x for x in d.panes() if x["id"] == s["id"]][0]
+            later, end = None, time.time() + 10
+            while time.time() < end:
+                time.sleep(0.5)
+                later = [x for x in d.panes() if x["id"] == s["id"]][0]
+                if later["quiet"] is not None and later["quiet"] > 1.5:
+                    break
             self.assertIsNotNone(later["quiet"], "a pane that has printed keeps no quiet time")
             self.assertGreater(later["quiet"], 1.5, "quiet does not grow while nothing is printed")
             self.assertLess(later["quiet"], 20.0)
@@ -1067,18 +1120,13 @@ class Detaching(unittest.TestCase):
         from tests.helpers import PYTHON, REPO
         return subprocess.run([PYTHON, "-m", "palmar", "--no-browser",
                                "--port", str(port)] + list(extra),
-                              cwd=REPO, env=dict(os.environ, HOME=home, PYTHONPATH=REPO),
-                              capture_output=True, text=True, timeout=60)
+                              cwd=REPO, env=home_env(home, PYTHONPATH=REPO),
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=60)
 
     def pid_of(self, port):
         """**Only the daemon on this port.** Matching `palmar` loosely once killed the daemon a
         person was using, on this machine (2026-09-14)."""
-        out = subprocess.run(["ps", "ax", "-o", "pid=,command="],
-                             capture_output=True, text=True).stdout
-        for line in out.splitlines():
-            if ("--port %d" % port) in line and "grep" not in line:
-                return int(line.split()[0])
-        return None
+        return pid_of_daemon_on(port)
 
     def test_it_returns_and_the_daemon_stays(self):
         home = tempfile.mkdtemp(prefix="palmar-detach-")
@@ -1093,15 +1141,22 @@ class Detaching(unittest.TestCase):
                         "the address is still the last line of stdout: %r" % r.stdout[-200:])
         pid = self.pid_of(port)
         self.assertIsNotNone(pid, "it came back but left no daemon behind")
+        if WIN:
+            # Detached by DETACHED_PROCESS and a process group of its own (`detached_no_fork`), so
+            # there is no console to close on it and no parent to read off `ps`. What is asked here
+            # is what the cleanup above asks: it is up, and --stop reaches it.
+            return
         # No controlling terminal, and reparented -- both halves of being detached.
         ps = subprocess.run(["ps", "-o", "ppid=,tty=", "-p", str(pid)],
-                            capture_output=True, text=True).stdout.split()
+                            capture_output=True, encoding="utf-8", errors="replace").stdout.split()
         self.assertEqual(ps[0], "1", "the daemon still has its starter for a parent")
         self.assertIn(ps[1], ("??", "?"), "the daemon still has a controlling terminal")
 
     def test_a_hangup_does_not_end_it(self):
         """setsid already means a closing terminal's SIGHUP never arrives. Ignoring one sent by hand
         as well is what a background service should do, and it is one line."""
+        if WIN:
+            self.skipTest("no SIGHUP on Windows; a detached process has no console to hang up")
         home = tempfile.mkdtemp(prefix="palmar-detach-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         from tests.helpers import free_port
@@ -1125,8 +1180,8 @@ class Detaching(unittest.TestCase):
         port = free_port()
         p = subprocess.Popen([PYTHON, "-m", "palmar", "--no-browser", "--foreground",
                               "--port", str(port)], cwd=REPO,
-                             env=dict(os.environ, HOME=home, PYTHONPATH=REPO),
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                             env=home_env(home, PYTHONPATH=REPO),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
         try:
             end = time.time() + 25
             while time.time() < end and not os.path.exists(os.path.join(home, ".palmar", "run", "url")):
@@ -1181,30 +1236,37 @@ class StatusMustNotCostBytes(unittest.TestCase):
                 ws.close()
 
     def test_every_seam_offers_what_the_daemon_reads(self):
-        """The shape of the seam, checked rather than trusted. ConPty cannot be imported here, so the
-        POSIX side is checked live and the Windows side is read from its source -- which is the only
-        way a Mac can see this at all, and not seeing it is what let it ship."""
-        from palmar.posixpty import PosixPty
+        """The shape of the seam, checked rather than trusted. Only one side can be imported on any
+        one machine -- ConPty not on a Mac, PosixPty not on Windows (fcntl) -- so the side this
+        machine has is checked live and **both** are read from their source, which is the only way
+        either machine can see the far side at all, and not seeing it is what let it ship."""
         import ast
         import os as _os
-        need = ["blocking", "fg_varied"]
-        for name in need:
-            self.assertTrue(hasattr(PosixPty, name) or name in PosixPty().__dict__,
-                            "PosixPty has no %s" % name)
         from tests.helpers import REPO
-        with open(_os.path.join(REPO, "palmar", "conpty.py"), encoding="utf-8") as fh:
-            src = fh.read()
-        tree = ast.parse(src)
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ConPty")
-        assigned = set()
-        for node in ast.walk(cls):
-            for t in getattr(node, "targets", []):
-                if isinstance(t, ast.Name):
-                    assigned.add(t.id)
-                elif isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
-                    assigned.add(t.attr)
-        for name in need:
-            self.assertIn(name, assigned, "ConPty never sets %s -- the daemon reads it" % name)
+        need = ["blocking", "fg_varied"]
+
+        def assigned_in(fname, clsname):
+            with open(_os.path.join(REPO, "palmar", fname), encoding="utf-8") as fh:
+                tree = ast.parse(fh.read())
+            cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == clsname)
+            out = set()
+            for node in ast.walk(cls):
+                for t in getattr(node, "targets", []):
+                    if isinstance(t, ast.Name):
+                        out.add(t.id)
+                    elif isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                        out.add(t.attr)
+            return out
+
+        for fname, clsname in (("posixpty.py", "PosixPty"), ("conpty.py", "ConPty")):
+            have = assigned_in(fname, clsname)
+            for name in need:
+                self.assertIn(name, have, "%s never sets %s -- the daemon reads it" % (clsname, name))
+        if not WIN:
+            from palmar.posixpty import PosixPty
+            for name in need:
+                self.assertTrue(hasattr(PosixPty, name) or name in PosixPty().__dict__,
+                                "PosixPty has no %s" % name)
 
 
 class StoppingTrustsTheAddress(unittest.TestCase):
@@ -1223,6 +1285,8 @@ class StoppingTrustsTheAddress(unittest.TestCase):
         a free lock with an answering address is also exactly what a squatter on a stale port looks
         like, and --stop was sending it the token and SIGTERMing a pid that could be anyone's. The
         lock is the only thing another account cannot fake, so it decides: say so, touch nothing."""
+        if WIN:
+            self.skipTest("the daemon's open handle keeps run/lock from being replaced under it (WinError 32)")
         from tests.helpers import PYTHON, REPO
         with Daemon() as d:
             self.assertTrue(d.get("/api/sessions") is not None)
@@ -1233,8 +1297,8 @@ class StoppingTrustsTheAddress(unittest.TestCase):
             with open(lock, "wb") as fh:
                 fh.write(had)             # same pid line, new file, no lock on it
             r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO,
-                               env=dict(os.environ, HOME=d.home, PYTHONPATH=REPO),
-                               capture_output=True, text=True, timeout=60)
+                               env=home_env(d.home, PYTHONPATH=REPO),
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("no daemon is running", r.stdout)
             self.assertIn("not palmar's", r.stdout, "it should say something answers there")
@@ -1255,8 +1319,8 @@ class StoppingTrustsTheAddress(unittest.TestCase):
                                 "import sys;sys.path.insert(0,%r);"
                                 "from palmar.daemon import _ask_to_stop;"
                                 "print(_ask_to_stop(%r))" % (REPO, d.url)],
-                               cwd=REPO, env=dict(os.environ, HOME=d.home, PYTHONPATH=REPO),
-                               capture_output=True, text=True, timeout=30)
+                               cwd=REPO, env=home_env(d.home, PYTHONPATH=REPO),
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertIn("True", r.stdout, "the daemon refused POST /api/stop: %s" % r.stderr[-300:])
             # And it really goes: the address stops answering.
             end = time.time() + 20
@@ -1286,8 +1350,8 @@ class StoppingTrustsTheAddress(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="palmar-nostop-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO,
-                           env=dict(os.environ, HOME=home, PYTHONPATH=REPO),
-                           capture_output=True, text=True, timeout=60)
+                           env=home_env(home, PYTHONPATH=REPO),
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-300:])
         self.assertIn("no daemon is running", r.stdout)
 
@@ -1480,7 +1544,8 @@ class LookingAtADocument(unittest.TestCase):
         cls.d = Daemon().start()
         cls.dir = os.path.join(cls.d.home, "docs")
         os.makedirs(os.path.join(cls.dir, "sub"))
-        with open(os.path.join(cls.dir, "notes.md"), "w", encoding="utf-8") as fh:
+        # newline="\n": the bytes on disk are what is asserted below, and Windows would write \r\n.
+        with open(os.path.join(cls.dir, "notes.md"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write("# 메모\n\nhello, 팔마\n")
         with open(os.path.join(cls.dir, "blob.bin"), "wb") as fh:
             fh.write(b"\x00\x01\x02 not text")
@@ -1645,8 +1710,7 @@ def stderr_so_far(d, want, seconds=5.0):
     end = time.time() + seconds
     fd = d.proc.stderr.fileno()
     while time.time() < end and want.encode() not in got:
-        r, _, _ = select.select([fd], [], [], 0.2)
-        if r:
+        if readable(fd, 0.2):
             got += os.read(fd, 65536)
     return got.decode("utf-8", "replace")
 
@@ -1677,8 +1741,8 @@ class WhenThePortIsTaken(unittest.TestCase):
         self.assertIn("on %d" % d.port, said)
         # --stop finds it there: it goes by run/url, not by the number that was asked for.
         from tests.helpers import PYTHON, REPO
-        r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO, capture_output=True, text=True,
-                           timeout=30, env=dict(os.environ, HOME=d.home, PYTHONPATH=REPO))
+        r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO, capture_output=True, encoding="utf-8", errors="replace",
+                           timeout=30, env=home_env(d.home, PYTHONPATH=REPO))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         d.proc.wait(timeout=10)
 
@@ -1692,8 +1756,7 @@ class WhenThePortIsTaken(unittest.TestCase):
         self.assertIn("`palmar` again shows this address", said)
         self.assertNotIn("port %d was taken" % d.port, said, "nothing to say about a port that was free")
         out = d.proc.stdout   # stdout holds the address and only the address (docs/protocol.md)
-        r, _, _ = select.select([out.fileno()], [], [], 2.0)
-        self.assertTrue(r, "no address on stdout")
+        self.assertTrue(readable(out.fileno(), 2.0), "no address on stdout")
         line = os.read(out.fileno(), 4096).decode("utf-8", "replace")
         self.assertTrue(line.startswith("http://127.0.0.1:%d/?k=" % d.port), line)
         self.assertEqual(len(line.strip().splitlines()), 1, "more than the address went to stdout")
@@ -1742,17 +1805,8 @@ class TheWindowOpensFirst(unittest.TestCase):
     to the browser and says so."""
 
     def fakes(self):
-        box = tempfile.mkdtemp(prefix="palmar-window-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        app_ran, browser_ran = os.path.join(box, "app-ran"), os.path.join(box, "browser-argv")
-        app = os.path.join(box, "palmar-app")
-        with open(app, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + app_ran + '\n')
-        browser = os.path.join(box, "browser.sh")
-        with open(browser, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + browser_ran + '\n')
-        for f in (app, browser):
-            os.chmod(f, 0o755)
+        app, app_ran = recorder("palmar-window-", "palmar-app", cleanup=self.addCleanup)
+        browser, browser_ran = recorder("palmar-window-", "browser", cleanup=self.addCleanup)
         return app, browser, app_ran, browser_ran
 
     def wait_for(self, path, secs=6.0):
@@ -1775,8 +1829,7 @@ class TheWindowOpensFirst(unittest.TestCase):
             self.assertTrue(self.wait_for(browser_ran), "the web button opened nothing")
             with open(browser_ran) as fh:
                 arg = fh.read().strip()
-            self.assertTrue(arg.startswith("file://"), "the web button must hand the browser the file stand-in: " + arg)
-            self.assertNotIn("k=", arg, "the key went onto the command line")
+            opened_the_address(self, d, arg)
 
     def test_web_asks_for_a_browser_outright(self):
         app, browser, app_ran, browser_ran = self.fakes()
@@ -1793,22 +1846,23 @@ class TheWindowOpensFirst(unittest.TestCase):
             self.assertTrue(self.wait_for(app_ran), "no window in app mode")
             with open(app_ran) as fh:
                 arg = fh.read().strip()
-            self.assertTrue(arg.startswith("--app=file://"), "app mode must get the file stand-in, not the keyed address: " + arg)
-            self.assertNotIn("k=", arg)
+            self.assertTrue(arg.startswith("--app="), "app mode must get the stand-in on --app=, not the keyed address: " + arg)
+            opened_the_address(self, d, arg[len("--app="):])
             said = stderr_so_far(d, "app mode")
-            self.assertIn("opening a window with palmar-app (app mode", said)
+            # By the fake's file name: it is `palmar-app` on POSIX and `palmar-app.cmd` on Windows.
+            self.assertIn("opening a window with %s (app mode" % os.path.basename(app), said)
             time.sleep(0.5)
             self.assertFalse(os.path.exists(browser_ran), "a tab opened as well as the window")
             self.assertEqual(d.raw("POST", "/api/address/open")[0], 204)
             self.assertTrue(self.wait_for(browser_ran), "the web button opened no tab")
             with open(browser_ran) as fh:
                 arg = fh.read().strip()
-            self.assertTrue(arg.startswith("file://") and "--app=" not in arg, "the web button must open a plain tab, not app mode: " + arg)
+            self.assertNotIn("--app=", arg, "the web button must open a plain tab, not app mode: " + arg)
+            opened_the_address(self, d, arg)
 
     def test_a_window_that_dies_gives_way_to_the_browser(self):
         app, browser, app_ran, browser_ran = self.fakes()
-        with open(app, "w") as fh:
-            fh.write('#!/bin/sh\necho "palmar-app: no webkit here" >&2\nexit 3\n')
+        failing_program(app, "palmar-app: no webkit here", 3)
         with Daemon(env={"PALMAR_APP": app, "BROWSER": browser}, browser=True) as d:
             self.assertTrue(self.wait_for(browser_ran), "no browser after the window died")
             said = stderr_so_far(d, "did not start")
@@ -1874,13 +1928,7 @@ class TheDaemonNotifies(unittest.TestCase):
     of its own. 501 when this machine has no way, so the page can say so."""
 
     def test_the_words_reach_the_notifier(self):
-        box = tempfile.mkdtemp(prefix="palmar-notify-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "said")
-        say = os.path.join(box, "say.sh")
-        with open(say, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(say, 0o755)
+        say, note = recorder("palmar-notify-", "say", cleanup=self.addCleanup)
         with Daemon(env={"PALMAR_NOTIFIER": say}) as d:
             code, _ = d.raw("POST", "/api/notify", json.dumps({"title": "agent-1 wants you", "body": "/home/me"}).encode())
             self.assertEqual(code, 204)
@@ -1928,13 +1976,7 @@ class OnWslTheAddressOpensOnce(unittest.TestCase):
     installed (user, 2026-09-16), and never after."""
 
     def test_the_nonce_opens_once(self):
-        box = tempfile.mkdtemp(prefix="palmar-once-")
-        self.addCleanup(shutil.rmtree, box, ignore_errors=True)
-        note = os.path.join(box, "argv")
-        opener = os.path.join(box, "opener.sh")
-        with open(opener, "w") as fh:
-            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
-        os.chmod(opener, 0o755)
+        opener, note = recorder("palmar-once-", cleanup=self.addCleanup)
         # WSL_DISTRO_NAME alone makes wsl_kind() say "wsl" — the seam the WSL tests already use.
         with Daemon(env={"BROWSER": opener, "WSL_DISTRO_NAME": "Ubuntu"}) as d:
             self.assertEqual(d.raw("POST", "/api/address/open")[0], 204)
@@ -2071,11 +2113,14 @@ class TheReleaseCheckIsASwitch(unittest.TestCase):
 
 class NothingRunsFromTheViewer(unittest.TestCase):
     def test_an_executable_is_refused_by_open(self):
+        """What "would run" is on each platform: a mode bit or a known suffix on POSIX, a suffix alone
+        on Windows (`would_run`, RUNS_WIN) — a .bat there runs outright from the system opener."""
         with Daemon() as d:
-            f = os.path.join(d.home, "run.sh")
+            f = os.path.join(d.home, "run.bat" if WIN else "run.sh")
             with open(f, "w") as fh:
-                fh.write("#!/bin/sh\necho hi\n")
-            os.chmod(f, 0o755)
+                fh.write("@echo hi\n" if WIN else "#!/bin/sh\necho hi\n")
+            if not WIN:
+                os.chmod(f, 0o755)
             code, body = d.raw("POST", "/api/open", json.dumps({"path": f}).encode())
             self.assertEqual(code, 415, body)
             self.assertIn(b"would run", body)
@@ -2091,7 +2136,10 @@ class LinksAreNotWrittenThrough(unittest.TestCase):
             secret = os.path.join(d.home, ".zshrc")
             with open(secret, "w") as fh:
                 fh.write("export SECRET=1\n")
-            os.symlink(secret, os.path.join(repo, "notes.txt"))
+            try:
+                os.symlink(secret, os.path.join(repo, "notes.txt"))
+            except OSError as e:          # Windows: a privilege most accounts lack (WinError 1314)
+                self.skipTest("this account may not make symlinks: %s" % e)
             rows = d.get("/api/dirs?path=" + urllib.parse.quote(repo))
             rows = rows.get("entries", rows) if isinstance(rows, dict) else rows
             row = [r for r in (rows if isinstance(rows, list) else []) if r.get("name") == "notes.txt"]
@@ -2108,6 +2156,8 @@ class ATempNameNobodyCouldPlant(unittest.TestCase):
     truncated in place with the file it pointed at (Codex review, 2026-09-15)."""
 
     def test_a_fifo_by_the_old_name_does_not_block_the_save(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("Windows has no FIFOs in the filesystem namespace")
         with Daemon() as d:
             f = os.path.join(d.home, "notes.txt")
             with open(f, "w") as fh:
@@ -2148,8 +2198,8 @@ class StopTrustsTheLock(unittest.TestCase):
         with open(os.path.join(run, "lock"), "w") as fh:
             fh.write("pid %d http://127.0.0.1:%d\n" % (os.getpid(), port))     # our own pid: a SIGTERM would be felt
         from tests.helpers import PYTHON, REPO
-        r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO, capture_output=True, text=True, timeout=30,
-                           env=dict(os.environ, HOME=home, PYTHONPATH=REPO))
+        r = subprocess.run([PYTHON, "-m", "palmar", "--stop"], cwd=REPO, capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                           env=home_env(home, PYTHONPATH=REPO))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no daemon is running", r.stdout)
         self.assertIn("not palmar's", r.stdout)
@@ -2185,12 +2235,12 @@ class AnUpdateInPlace(unittest.TestCase):
         shutil.copytree(REPO, tree, ignore=skip)
         home = tempfile.mkdtemp(prefix="palmar-uhome-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
-        env = dict(os.environ, HOME=home, PALMAR_TARBALL=ball, PYTHONSAFEPATH="1",
+        env = home_env(home, PALMAR_TARBALL=ball, PYTHONSAFEPATH="1",
                    PALMAR_UPDATE_CHECK="0")
 
         r = subprocess.run([PYTHON, os.path.join(tree, "launch.py"),
                             "--update", "--yes", "--no-browser"],
-                           capture_output=True, text=True, timeout=300, env=env)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=300, env=env)
         self.addCleanup(subprocess.run, [PYTHON, os.path.join(tree, "launch.py"), "--stop"],
                         **{"env": env, "capture_output": True, "timeout": 60})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -2221,8 +2271,8 @@ class AnUpdateInPlace(unittest.TestCase):
             d.open_pane(name="api")
             time.sleep(1.5)
             r = subprocess.run([PYTHON, os.path.join(REPO, "launch.py"), "--update"],
-                               input="n\n", capture_output=True, text=True, timeout=60,
-                               env=dict(os.environ, HOME=d.home, PYTHONSAFEPATH="1"))
+                               input="n\n", capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                               env=home_env(d.home, PYTHONSAFEPATH="1"))
             # This repository is a checkout, so it stops at the advice — which is the other half of
             # the same promise: it never silently does the dangerous thing to a working tree.
             self.assertIn("git -C", r.stdout)
@@ -2237,6 +2287,9 @@ class AnUninstall(unittest.TestCase):
 
     def fake_install(self):
         from tests.helpers import REPO
+        if WIN:
+            self.skipTest("fakes install.sh's shape (a sh launcher, .zshrc, a .desktop entry); "
+                          "install.ps1's shape is `installed_pieces(platform='win32')`, not driven here yet")
         prefix = tempfile.mkdtemp(prefix="palmar-unprefix-")
         self.addCleanup(shutil.rmtree, prefix, ignore_errors=True)
         home = tempfile.mkdtemp(prefix="palmar-unhome-")
@@ -2258,10 +2311,10 @@ class AnUninstall(unittest.TestCase):
 
     def run_it(self, tree, home, *args):
         from tests.helpers import PYTHON
-        env = dict(os.environ, HOME=home, SHELL="/bin/zsh", PYTHONSAFEPATH="1")
+        env = home_env(home, SHELL="/bin/zsh", PYTHONSAFEPATH="1")
         env.pop("XDG_DATA_HOME", None)
         return subprocess.run([PYTHON, os.path.join(tree, "launch.py"), "--uninstall", *args],
-                              capture_output=True, text=True, timeout=120, env=env)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=env)
 
     def test_it_removes_the_installers_pieces_and_keeps_the_data(self):
         prefix, home, tree, launcher, entry, rc = self.fake_install()
@@ -2292,8 +2345,8 @@ class AnUninstall(unittest.TestCase):
         home = tempfile.mkdtemp(prefix="palmar-unhome-")
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         r = subprocess.run([PYTHON, os.path.join(REPO, "launch.py"), "--uninstall", "--yes"],
-                           capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, HOME=home, PYTHONSAFEPATH="1"))
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                           env=home_env(home, PYTHONSAFEPATH="1"))
         self.assertEqual(r.returncode, 0)
         self.assertIn("checkout", r.stdout)
         self.assertTrue(os.path.exists(os.path.join(REPO, "launch.py")), "it removed the checkout!")
@@ -2317,6 +2370,11 @@ class WhatAPaneWasFor(unittest.TestCase):
                 return True
             time.sleep(0.5)
         return False
+
+    def setUp(self):
+        if WIN:
+            self.skipTest("drives bash and reads the foreground pid; Windows has neither — the name "
+                          "comes by the title there (palmar:run:, docs/windows.md)")
 
     def test_it_reaches_the_file_even_from_a_prompt(self):
         """The name has to outlive the program, because a daemon is stopped from a prompt.
@@ -2369,8 +2427,8 @@ class SeeingAndClosingWithoutABrowser(unittest.TestCase):
     def cli(self, home, *args):
         from tests.helpers import PYTHON, REPO
         return subprocess.run([PYTHON, "-m", "palmar", *args], cwd=REPO, capture_output=True,
-                              text=True, timeout=60,
-                              env=dict(os.environ, HOME=home, PYTHONPATH=REPO))
+                              encoding="utf-8", errors="replace", timeout=60,
+                              env=home_env(home, PYTHONPATH=REPO))
 
     def test_it_lists_them_and_closes_one(self):
         with Daemon() as d:
@@ -2425,12 +2483,12 @@ class AMessageFromInsideAPane(unittest.TestCase):
 
     def cli(self, home, *args, pane=None):
         from tests.helpers import PYTHON, REPO
-        env = dict(os.environ, HOME=home, PYTHONPATH=REPO)
+        env = home_env(home, PYTHONPATH=REPO)
         env.pop("PALMAR_PANE", None)
         if pane:
             env["PALMAR_PANE"] = pane
         return subprocess.run([PYTHON, "-m", "palmar", *args], cwd=REPO, capture_output=True,
-                              text=True, timeout=60, env=env)
+                              encoding="utf-8", errors="replace", timeout=60, env=env)
 
     def message_of(self, d, sid):
         got = d.get("/api/sessions")
@@ -2454,15 +2512,17 @@ class AMessageFromInsideAPane(unittest.TestCase):
         from tests.helpers import PYTHON, REPO
         with Daemon() as d:
             s = d.open_pane()
-            env = dict(os.environ, HOME=d.home, PYTHONPATH=REPO, PALMAR_PANE=s["id"])
+            env = home_env(d.home, PYTHONPATH=REPO, PALMAR_PANE=s["id"])
             r = subprocess.run([PYTHON, "-m", "palmar", "--message", "-"], cwd=REPO, capture_output=True,
-                               text=True, timeout=60, env=env, input="first line\n\nsecond line\n")
+                               encoding="utf-8", errors="replace", timeout=60, env=env, input="first line\n\nsecond line\n")
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(self.message_of(d, s["id"])["text"], "first line\n\nsecond line")
 
     def test_typed_in_a_real_pane_it_finds_its_own_way(self):
         """No id anywhere: the shell's own `PALMAR_PANE` is the only thing that says which pane."""
         from tests.helpers import PYTHON, REPO
+        if WIN:
+            self.skipTest("types a bash command line into the pane; the PowerShell spelling is not driven yet")
         with Daemon(shell="/bin/bash") as d:
             s = d.post("/api/sessions", {"cwd": d.home, "name": "pr-watch"})
             w = WS(d, "/pty/%s?token=%s&cols=90&rows=24" % (s["id"], d.token))

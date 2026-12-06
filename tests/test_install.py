@@ -8,12 +8,15 @@ from __future__ import annotations
 import json
 import io
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from tests.helpers import home_env
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALL = os.path.join(REPO, "install.sh")
@@ -31,7 +34,7 @@ class Install(unittest.TestCase):
         env["PATH"] = extra_env.pop("PATH", "/usr/bin:/bin") if extra_env else "/usr/bin:/bin"
         if extra_env:
             env.update(extra_env)
-        return subprocess.run(["/bin/sh", INSTALL], capture_output=True, text=True, timeout=60, env=env)
+        return subprocess.run(["/bin/sh", INSTALL], capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=env)
 
     def checker(self, path, ours, group):
         """Run the ownership check that lives inside install.sh, with `grp` and `pwd` standing in.
@@ -58,7 +61,7 @@ class Install(unittest.TestCase):
         self.addCleanup(shutil.rmtree, os.path.dirname(f), ignore_errors=True)
         io.open(f, "w", encoding="utf-8").write(drive)
         return subprocess.run([sys.executable, f, path, "1" if ours else "0"],
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=60)
 
     def test_a_group_writable_bin_is_tightened_when_the_group_is_yours_alone(self):
         """**A umask of 002 stopped the install dead** (user, 2026-09-30, on a WSL):
@@ -201,14 +204,14 @@ class Install(unittest.TestCase):
             fh.write("")
         with open(os.path.join(cwd, "palmar", "__main__.py"), "w") as fh:
             fh.write("print('SHADOW'); raise SystemExit(3)\n")
-        r = subprocess.run([shim, "--version"], cwd=cwd, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([shim, "--version"], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertNotIn("SHADOW", r.stdout + r.stderr, "the launcher ran the palmar in the cwd")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("palmar ", r.stdout, "the real palmar did not answer --version")
         # And a repository that shadows a standard module — json.py — must not reach the daemon either.
         with open(os.path.join(cwd, "json.py"), "w") as fh:
             fh.write("raise SystemExit('SHADOW-STDLIB')\n")
-        r = subprocess.run([shim, "--version"], cwd=cwd, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([shim, "--version"], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertNotIn("SHADOW", r.stdout + r.stderr, "a json.py in the cwd was imported over the standard library")
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -220,7 +223,7 @@ class Install(unittest.TestCase):
         elsewhere = tempfile.mkdtemp(prefix="palmar-elsewhere-")
         self.addCleanup(shutil.rmtree, elsewhere, ignore_errors=True)
         r = subprocess.run([sys.executable, os.path.join(REPO, "launch.py"), "--version"], cwd=elsewhere,
-                           env=dict(os.environ, PYTHONSAFEPATH="1"), capture_output=True, text=True, timeout=60)
+                           env=dict(os.environ, PYTHONSAFEPATH="1"), capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("palmar ", r.stdout)
 
@@ -235,7 +238,7 @@ class Install(unittest.TestCase):
         env = dict(os.environ, PALMAR_PREFIX=self.prefix, PALMAR_TARBALL="/nonexistent/palmar.tar.gz")
         env["PATH"] = "/usr/bin:/bin"
         with open(INSTALL, "rb") as script:
-            r = subprocess.run(["/bin/sh"], stdin=script, cwd=cwd, capture_output=True, text=True, timeout=60, env=env)
+            r = subprocess.run(["/bin/sh"], stdin=script, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, env=env)
         self.assertNotIn("installing from the checkout", r.stdout + r.stderr, "the cwd was taken for a checkout")
         self.assertNotEqual(r.returncode, 0, "with no tarball to fetch it should have stopped")
         self.assertFalse(os.path.exists(os.path.join(self.prefix, "bin", "palmar")))
@@ -271,12 +274,12 @@ class Install(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         env = dict(os.environ, PALMAR_PREFIX=self.prefix, PALMAR_TARBALL=tgz, HOME=home, SHELL="/bin/zsh",
                    PATH="/usr/bin:/bin")
-        r = subprocess.run(["/bin/sh", copy], capture_output=True, text=True, timeout=120, env=env, cwd=elsewhere)
+        r = subprocess.run(["/bin/sh", copy], capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=env, cwd=elsewhere)
         self.assertEqual(r.returncode, 0, r.stderr)
         tree = os.path.join(self.prefix, "share", "palmar")
         self.assertTrue(os.path.exists(os.path.join(tree, "palmar", "__init__.py")), "the tree was not kept")
         shim = os.path.join(self.prefix, "bin", "palmar")
-        v = subprocess.run([shim, "--version"], capture_output=True, text=True, timeout=60, cwd="/tmp")
+        v = subprocess.run([shim, "--version"], capture_output=True, encoding="utf-8", errors="replace", timeout=60, cwd="/tmp")
         self.assertEqual(v.returncode, 0, v.stderr)
         self.assertIn("palmar ", v.stdout, "the launcher does not run the kept tree")
         # PATH: one marked line in the shell's file, and not a second one on a second run.
@@ -285,7 +288,7 @@ class Install(unittest.TestCase):
         with open(rc) as fh:
             first = fh.read()
         self.assertIn(self.prefix + "/bin", first)
-        subprocess.run(["/bin/sh", copy], capture_output=True, text=True, timeout=120, env=env, cwd=elsewhere)
+        subprocess.run(["/bin/sh", copy], capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=env, cwd=elsewhere)
         with open(rc) as fh:
             second = fh.read()
         self.assertEqual(first, second, "a second install wrote the PATH line again")
@@ -310,7 +313,7 @@ class Install(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         env = dict(os.environ, PALMAR_PREFIX=self.prefix, PALMAR_TARBALL=tgz, HOME=home, SHELL="/bin/zsh",
                    PATH="/usr/bin:/bin")
-        r = subprocess.run(["/bin/sh", copy], capture_output=True, text=True, timeout=120, env=env, cwd=elsewhere)
+        r = subprocess.run(["/bin/sh", copy], capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=env, cwd=elsewhere)
         self.assertNotEqual(r.returncode, 0, "a tree the sums do not match was installed")
         self.assertIn("does not match the SHA256SUMS", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.prefix, "share", "palmar", "palmar", "__init__.py")))
@@ -321,12 +324,12 @@ class Install(unittest.TestCase):
             digest = hashlib.sha256(fh.read()).hexdigest()
         with open(os.path.join(elsewhere, "SHA256SUMS"), "w") as fh:
             fh.write(digest + "  palmar.tar.gz\n")
-        r = subprocess.run(["/bin/sh", copy], capture_output=True, text=True, timeout=120, env=env, cwd=elsewhere)
+        r = subprocess.run(["/bin/sh", copy], capture_output=True, encoding="utf-8", errors="replace", timeout=120, env=env, cwd=elsewhere)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.prefix, "share", "palmar", "palmar", "__init__.py")))
 
     def test_it_is_valid_sh(self):
-        r = subprocess.run(["/bin/sh", "-n", INSTALL], capture_output=True, text=True)
+        r = subprocess.run(["/bin/sh", "-n", INSTALL], capture_output=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_it_installs_a_working_launcher(self):
@@ -351,7 +354,7 @@ class Install(unittest.TestCase):
         # comes back — that is the whole point of it (2026-09-14). What is asserted is that a daemon
         # is there afterwards, not that this process is.
         proc = subprocess.Popen([shim, "--port", str(port), "--no-browser"], cwd="/tmp",
-                                env=dict(os.environ, HOME=home),
+                                env=home_env(home),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             import time
@@ -372,7 +375,7 @@ class Install(unittest.TestCase):
                 self.assertEqual(resp.status, 200)
         finally:
             # The launcher may already be gone; the daemon it detached is what has to be stopped.
-            subprocess.run([shim, "--stop"], env=dict(os.environ, HOME=home),
+            subprocess.run([shim, "--stop"], env=home_env(home),
                            capture_output=True, timeout=30)
             proc.terminate()
             try:
@@ -491,9 +494,9 @@ class InstallPs1(unittest.TestCase):
     that is Windows-only: the Microsoft Store's zero-length python.exe stub, and whether a corporate
     execution policy really lets `-ExecutionPolicy Bypass` through. Those need that machine.
 
-    **The daemon does not run on Windows yet (#29)**, so none of this ends in a working palmar. What
-    it does end in is a launcher that will work when the port lands, and a report of what the machine
-    has — which is the thing blocking the port."""
+    What it ends in is a launcher and a report of what the machine has. The daemon has run on
+    Windows since 2026-11-02, and this class ran on a real Windows desktop on 2026-12-06
+    (`docs/windows.md`); off Windows it still only checks the script's shape."""
 
     SCRIPT = os.path.join(REPO, "install.ps1")
 
@@ -501,7 +504,7 @@ class InstallPs1(unittest.TestCase):
         cmd = [pwsh_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.SCRIPT] + list(args)
         # **Close stdin.** Anything that reaches a Read-Host with an inherited stdin waits for the test
         # runner's terminal, which is a hang rather than a failure.
-        return subprocess.run(cmd, input=kw.get("input", ""), capture_output=True, text=True,
+        return subprocess.run(cmd, input=kw.get("input", ""), capture_output=True, encoding="utf-8", errors="replace",
                               timeout=180, cwd=kw.get("cwd", REPO))
 
     def test_it_parses(self):
@@ -516,7 +519,7 @@ class InstallPs1(unittest.TestCase):
             "if ($e) { $e | ForEach-Object { $_.Message }; exit 1 }"
         ) % json.dumps(self.SCRIPT).replace("\\", "\\\\")
         r = subprocess.run([pwsh_path(), "-NonInteractive", "-NoProfile", "-Command", probe],
-                           input="", capture_output=True, text=True, timeout=120)
+                           input="", capture_output=True, encoding="utf-8", errors="replace", timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_check_writes_nothing(self):
@@ -624,7 +627,7 @@ class InstallPs1(unittest.TestCase):
         shutil.rmtree(prefix)
         cmd = [pwsh_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", self.SCRIPT,
                "-Prefix", prefix]
-        r = subprocess.run(cmd, input="\n", capture_output=True, text=True, timeout=180, cwd=REPO)
+        r = subprocess.run(cmd, input="\n", capture_output=True, encoding="utf-8", errors="replace", timeout=180, cwd=REPO)
         self.assertIn("Nothing was written", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(prefix, "bin", "palmar.cmd")),
                          "it wrote a launcher without being told to")
@@ -636,11 +639,18 @@ class InstallPs1(unittest.TestCase):
         the authority; the usual install folders and C:\\Windows\\py.exe come after it.
 
         What is checked here is that the search *names where it looked*, because a bare "none" is a
-        dead end for the person reading it. The registry branch itself only exists on Windows."""
+        dead end for the person reading it. The registry branch itself only exists on Windows — and
+        on a Windows that has Python, the same empty PATH ends in a Python **found past it**, which is
+        the very thing the test is named for (first run there, 2026-12-06). Either answer is the
+        right one; a bare "none" is not."""
         env = dict(os.environ, PATH="/nonexistent")
         r = subprocess.run([pwsh_path(), "-NoProfile", "-ExecutionPolicy", "Bypass",
                             "-File", self.SCRIPT, "-Check"],
-                           input="", capture_output=True, text=True, timeout=180, cwd=REPO, env=env)
+                           input="", capture_output=True, encoding="utf-8", errors="replace", timeout=180, cwd=REPO, env=env)
+        found = re.search(r"^  python\s+\S.*\bvia (registry|folder|C:)", r.stdout, re.M)
+        if found:
+            self.assertNotIn("via PATH", found.group(0), "PATH was empty, yet it says it found Python there")
+            return
         self.assertIn("looked in", r.stdout, "it gave up without saying where it looked")
         self.assertIn("-Python", r.stdout, "it does not offer the way out for a Python it missed")
 
@@ -704,7 +714,7 @@ class InstallPs1(unittest.TestCase):
         env = dict(os.environ, PALMAR_ZIP=z)
         r = subprocess.run([pwsh_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", copy, "-Yes",
                             "-Prefix", prefix, "-Python", sys.executable],
-                           capture_output=True, text=True, timeout=180, cwd=elsewhere, env=env)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=180, cwd=elsewhere, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(os.path.exists(os.path.join(prefix, "src", "palmar", "__init__.py")), "the tree was not kept under the prefix")
         with open(os.path.join(prefix, "bin", "palmar.cmd"), encoding="ascii") as fh:

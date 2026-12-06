@@ -477,16 +477,18 @@ gh run watch
 
 ### 이식이 끝나면 따라오는 것 — 시험 매트릭스
 
-**지금 윈도우에서 도는 시험은 0개다.** `tests.yml` 이 매 push 마다 리눅스(3.9·3.13)와 맥(3.13)에서
-146개를 돌리는데 윈도우가 빠져 있는 것은 잊어서가 아니라 **못 돌려서**다 — `daemon.py` 31행이
-`win32` 에서 자기 import 보다 먼저 `SystemExit` 이라, `test_pure` 조차 모듈을 못 든다.
+~~**지금 윈도우에서 도는 시험은 0개다.**~~ **2026-12-06 에 실제 윈도우 데스크탑에서 네 스위트가 다
+돌았다** — 숫자와 고친 것은 이 문서 맨 끝 "2026-12-06: 시험이 윈도우에서 처음 돌았다". 그 전까지
+0개였던 이유는 `daemon.py` 가 `win32` 에서 자기 import 보다 먼저 `SystemExit` 이어서였고(2026-11-02
+에 풀렸다), 그 뒤로는 **돌려 볼 윈도우 기계가 없어서**였다.
 
-그래서 **#29 가 사는 것은 데몬만이 아니라 시험 매트릭스 한 줄**이다. 포트가 시험을 다 통과하는 날 같이 할 일:
+**남은 것은 시험 매트릭스 한 줄이고, 그건 사람이 정한다.** 더하기로 하면:
 
 1. `tests.yml` 의 `matrix.include` 에 `{ os: windows-latest, python: "3.13", skips: ? }` 를 더한다.
-   `skips` 는 첫 판을 보고 정한다 — 그 단계가 스킵된 시험 **이름을 다 찍는다.**
+   `skips` 는 러너의 첫 판을 보고 정한다 — 그 단계가 스킵된 시험 **이름을 다 찍는다.** 데스크탑에서
+   본 수(아래)는 참고값이다: 러너에는 크롬이 있고 WSL 과 `/bin/sh` 가 없다.
 2. 셸 단계(`set -eux`, 히어독)가 `bash` 로 도는지 본다. 윈도우 러너의 기본은 `pwsh` 다.
-3. `tests/README.md` 의 "윈도우도 여기서 못 돈다" 를 고친다.
+3. ~~`tests/README.md` 의 "윈도우도 여기서 못 돈다" 를 고친다.~~ 고쳤다 (2026-12-06).
 
 **그때도 안 덮이는 것**: 시험은 크롬(Blink)을 몬다. 윈도우 앱이 쓸 WebView2 도 Blink 라 그건
 겹치는데, 맥의 **WKWebView** 와 리눅스의 **WebKitGTK** 는 끝까지 안 덮인다(`AGENTS.md` "시험").
@@ -506,4 +508,94 @@ gh run watch
 (`docs/protocol.md`). **Windows 에서 확인됐다** (2026-11-02, 사용자: 같은 프로그램에서 목록을 열었다
 닫아도 윗줄이 남는다). 이 기계에서는 그 길을 못 돌므로 자동 시험은 hello 의 값과 스위치가 따라오는
 것까지만 본다.
+
+## 2026-12-06: 시험이 윈도우에서 처음 돌았다 (실제 데스크탑)
+
+**기계.** Windows 10 Pro 22H2 (19045) · Python 3.9.7 (Anaconda — 바닥 버전 그대로) · Windows
+PowerShell 5.1 · Chrome 158 (`%ProgramFiles(x86)%` 아래) · Edge 있음 · WSL 은 깔려 있으나 배포판
+없음 · `python3` 는 스토어 스텁. 사내망이 아니라 **사용자의 개인 윈도우**다 — 2026-09-12 에 "데스크탑이
+생기면 재개" 라고 적어 둔 그 자리다. 전부 **여기서 직접 돌린 것**이고, 러너는 안 썼다.
+
+### 숫자 — 각 1회, `python -m unittest -v`
+
+| 스위트 | 돈 수 | 스킵 | 실패 | 비고 |
+|---|---|---|---|---|
+| `tests.test_pure` | 184 | 2 | 0 | 윈도우 전용 시험 둘이 늘었다(아래) |
+| `tests.test_daemon` | 139 | 17 | 0 | 고친 뒤 전체 재실행 1회 (156초) |
+| `tests.test_app` + `tests.test_install` | 48 | 32 | 0 | 스킵 32 중 30 이 `no /bin/sh`, 2 가 창 미빌드·맥 전용 |
+| `tests.test_browser` | 234 | 2 | 0 | 고친 뒤 전체 재실행 1회 (706초). 스킵 둘은 전면 명령(`/bin/bash`) 전제 |
+
+같은 날의 첫 판은 이게 아니었다. `test_daemon` 첫 판은 **139개 중 실패 22 · 오류 27**, `test_browser`
+는 **22개 연속 오류**(크롬이 안 뜸)였고 크롬이 뜬 뒤의 첫 전체 판도 **234개 중 실패 6** 이었다. 그
+차이는 전부 **시험 하네스 쪽**이었고, 데몬 쪽에서 고친 것은 아래 둘이다.
+
+### 하네스가 윈도우에서 틀렸던 것 — 전부 `tests/` 에서 고쳤다
+
+| 증상 | 원인 | 고친 곳 |
+|---|---|---|
+| 시험이 **진짜 `~/.palmar`** 를 썼다 (토큰이 갈림, 데몬 고아) | `Path.home()` 이 윈도우에서 읽는 것은 `HOME` 이 아니라 `USERPROFILE` | `helpers.home_env` — 둘 다 임시 폴더로 |
+| `UnicodeDecodeError ... 0xe2`, stdout 이 `None` | `text=True` 가 콘솔 코드페이지(cp949)로 읽음. 데몬 출력의 em dash 가 그 바이트 | 자식 출력은 전부 `encoding="utf-8", errors="replace"` |
+| 복구 파일이 안 쓰임 (Restore 류) | `terminate()` 가 `TerminateProcess` — 종료 경로를 통째로 건너뜀 | `Daemon.stop()` 이 윈도우에서는 `POST /api/stop` 먼저 |
+| 창·브라우저 시험 전부 실패 | 가짜 프로그램이 `#!/bin/sh` — 윈도우가 못 돌림 | `helpers.recorder` 가 `.cmd` 를 쓴다 |
+| `.cmd` 가 주소를 **세 줄로** 적음 | cmd.exe 의 `%1`·`shift` 는 `=` 에서도 쪼갠다 (`--app=http://…/once?n=…`) | `.cmd` 는 `%*` 를 옆의 파이썬 한 줄에 넘긴다 |
+| `select.select` 가 WinError 10038 | 윈도우의 select 는 소켓만 | `helpers.readable` — `PeekNamedPipe` |
+| **크롬이 40초 안에 안 뜸, 22/22** | `--user-data-dir=/tmp/...` 를 받은 크롬이 말없이 바로 죽는다 | `cdp.Browser` 프로필을 `tempfile.gettempdir()` 아래로 |
+| 크롬을 못 찾음 | `CHROME_PATHS` 가 맥·리눅스만 | `%ProgramFiles%`·`(x86)`·`%LOCALAPPDATA%` 의 Chrome, Edge 추가 |
+| "홈 밖" 이 홈 안이었다 | 임시 폴더가 프로필 아래 | `helpers.outside_the_roots` — `%ProgramData%` 등 |
+| 둘째 `palmar` 가 "열지 않았다" | 분리된 자식이 여는데, 부모는 주소가 신선해 보이면 바로 돌아온다 — 0.4초로는 모자람(2회) | 노트를 10초까지 기다린다 |
+| 스피너 시험이 간헐 실패 | `time.time()` 해상도 15.6ms (3.13 미만) | 20ms 잔다 |
+| `--help` 시험이 스토어를 띄움 | `python3` 이름이 스토어 스텁 | `sys.executable` |
+| `main.rs` 를 못 읽음 | em dash 를 cp949 로 읽음 | `encoding="utf-8"` |
+| 드롭한 파일을 못 찾음 (브라우저) | 시험이 `"w"` 로 쓴 파일이 CRLF 라 **크기가 8 이 아니라 10** — 드롭은 이름·크기·시각으로 맞춘다 | `newline="\n"` 으로 쓴다 |
+| `file://` 드롭이 안 열림 | `"file://" + quote(path)` 가 윈도우 경로를 `file://C%3A%5C…` 로 만듦 | `pathlib.Path(path).as_uri()` |
+| 알림 시험이 "데몬이 알리지 않았다" | `PALMAR_NOTIFIER` 가짜가 `#!/bin/sh` | `recorder` 의 `.cmd` |
+| ConPTY 시험이 'conpty' != 'posix' | 윈도우 데몬의 hello 는 `conpty` 가 맞다 — 시험이 POSIX 를 전제 | 자기 것 먼저, 다른 것은 `setPtyKind` 로 |
+| `quiet` 가 정확히 1.5 | PowerShell 이 ConPTY 에서 프롬프트를 찍기까지 약 1초 (bash 는 즉시) | 2.5초 뒤 한 번 읽지 않고 10초까지 폴링 |
+
+**스킵 17개의 이유** (test_daemon): POSIX 모드가 없다(Credentials·EditingAFile) · FIFO 가 없다(3) ·
+SIGHUP 이 없다 · `ps`/`lsof` 가 없다 · bash 를 몰고 그 pty 를 읽는 클래스(WhatAPaneWasFor 2 ·
+WhereAPaneIsNow · WhatRunsInAPane · AMessageFromInsideAPane) · install.sh 모양을 흉내 내는 둘 ·
+심링크 권한 · 잠금 시험 하나 · "검색이 아직 닿지 않은 폴더" 가 윈도우에는 없다(모든 고정 드라이브가
+`volume_tops`). **스킵은 전부 이유를 문장으로 적었다** — `-v` 로 보인다.
+
+### 데몬 쪽에서 찾은 것
+
+1. **`roots()` 가 윈도우에서 프로필만이 아니었다 — 고쳤다.** `/Users` 를 훑는 코드가 윈도우에서는
+   현재 드라이브의 `C:\Users` 를 훑고, `owned_by_me` 는 uid 가 없어 늘 True 라 **모든 프로필**이
+   루트가 됐다. 게다가 `C:\Users\All Users` 는 `C:\ProgramData` 로 가는 접합점(junction)이라
+   `resolve()` 뒤에 **ProgramData 까지 루트**였다. 실측: `roots()` =
+   `[임시 HOME, C:\ProgramData, C:\Users\Default, C:\Users\Public, C:\Users\<본인>]`, 그리고
+   `POST /api/open` 이 ProgramData 의 파일을 **메모장으로 실제로 열었다**(시험 중 두 번). 이 문서의
+   "2026-09-14: 윈도우에서 돈다" 절이 "터미널을 열 수 있는 곳이 `%USERPROFILE%` 아래뿐" 이라고
+   **약속**해 온 것과 달랐다.
+   → `roots()` 는 `win32` 에서 `[HOME]` 만 돌려준다. `test_pure` 에 적어 두었다
+   (`test_on_windows_the_home_is_the_only_root`). **넓히는 것은 여전히 사람이 정할 일이다(#31)** —
+   이 수정은 약속을 지키는 쪽으로 좁혔을 뿐이다.
+2. **`install.ps1` 의 wsl 줄이 쓰레기 글자였다 — 고쳤다.** `wsl.exe --list --quiet` 는 UTF-16LE 로
+   출력한다. 콘솔 인코딩을 잠깐 Unicode 로 바꿔 읽고, 배포판이 없으면 "present, no distribution
+   installed" 라고 말한다. 파일은 여전히 ASCII 만이다(시험이 지킨다).
+3. **`raise_windows_window` 는 "palmar" 가 제목에 든 Chromium 계열 창이면 다 든다** — 안 고쳤다.
+   이 저장소 이름이 제목에 든 **Electron 앱 창**(Chromium 클래스)이 앞으로 왔다. 둘째 `palmar` 의
+   출력이 그래서 "brought the open window to the front" 였다. 실제 사용에서는 palmar 페이지가 그
+   창이라 맞게 동작한다; 제목만으로 고르는 한계를 적어 둔다.
+4. **윈도우에서 브라우저에 넘기는 것은 `http://localhost:PORT/once?n=…`** 다(`file://` 대역 아님).
+   시험의 `opened_the_address` 가 플랫폼별로 그걸 본다. 30초 안에 몇 번이든 302 → `/?k=`.
+5. **드롭 검색은 윈도우에서 C: 전체를 훑는다** — `volume_tops` 가 모든 고정 드라이브를 돌려주므로.
+   2026-09-18 의 결정(D: 의 파일)대로다; "홈 밖은 아직 안 훑는다" 시험은 윈도우에서 성립하지 않아 스킵.
+6. **`dev/win-daemon-probe.py` 가 멈춘다** — 출력 없이 매달려 있었고 죽이니 exit 255. 안 들여다봤다.
+7. 체크아웃 안에 `Microsoft\Windows\PowerShell\ModuleAnalysisCache` 가 한 번 생겼다(22:12, 첫 판).
+   어느 시험인지 못 짚었다 — 이후 세 판에서는 안 생겼다. 지웠다.
+8. **뷰어가 CRLF 파일의 줄 끝 `\r` 을 글자로 남긴다** — 안 고쳤다. `app.js` 의 텍스트 뷰어는 `"\n"`
+   으로만 쪼개므로(1794행 근처) 윈도우에서 흔한 CRLF 파일은 매 줄 끝에 `\r` 이 붙은 채 그려진다
+   (실측: `# 메모\r`). 화면에는 안 보이지만, 편집해서 저장할 때 줄 끝을 어떻게 할지(CRLF 보존 · LF 로
+   통일)는 **사람이 정할 일**이라 기록만 한다. 시험은 LF 로 쓰도록 고쳤다 — 시험의 주제는 줄 끝이 아니다.
+9. **브라우저 쪽 스킵은 둘이다**: `RestoreCard.test_it_says_what_each_pane_was_running`(이번에 넣음)과
+   `TopRow.test_the_window_says_what_runs_in_it`(원래 있던 것) — 둘 다 `/bin/bash` 를 몰고 전면 명령을
+   읽는데, 윈도우에는 전면 명령이 없다(`test_daemon.WhatRunsInAPane` 과 같은 이유).
+
+### 하지 않은 것
+
+- `tests.yml` 에 `windows-latest` 를 더하지 않았다 — 사람이 정한다(위 "시험 매트릭스").
+- 창(`app/`)은 빌드하지 않았다. 러스트 툴체인이 없고, 윈도우 창은 WebView2 라 별도 확인이다.
+- 손으로 봐야 하는 것(터미널에 글자가 제대로 그려지는가, 한글 입력)은 **이번에 보지 않았다.**
 

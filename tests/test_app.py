@@ -45,7 +45,7 @@ class Builds(unittest.TestCase):
         Cold on a machine that has never fetched the crates it is minutes, which is why this is
         skipped rather than required anywhere that has no toolchain."""
         r = subprocess.run(["cargo", "check", "--release"], cwd=APP,
-                           capture_output=True, text=True, timeout=900)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=900)
         self.assertEqual(r.returncode, 0, (r.stderr or "")[-2000:])
 
 
@@ -65,7 +65,7 @@ class TheMenuBar(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         r = subprocess.run(["cargo", "build", "--release"], cwd=APP,
-                           capture_output=True, text=True, timeout=1800)
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
         if r.returncode != 0:
             raise unittest.SkipTest((r.stderr or "")[-800:])
         cls.bin = os.path.join(APP, "target", "release", "palmar-app")
@@ -76,7 +76,7 @@ class TheMenuBar(unittest.TestCase):
         d = Daemon().start()
         try:
             p = subprocess.Popen([self.bin, d.url, "--print-menu"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
             time.sleep(5)
             p.terminate()
             try:
@@ -126,7 +126,9 @@ class Promises(unittest.TestCase):
     is the address (docs/protocol.md)."""
 
     def source(self):
-        with open(os.path.join(APP, "src", "main.rs")) as fh:
+        # Named: Windows opens text in the console code page (cp949 on a Korean machine) and main.rs
+        # has an em dash in its comments, which read as an illegal byte there (2026-12-06).
+        with open(os.path.join(APP, "src", "main.rs"), encoding="utf-8") as fh:
             return fh.read()
 
     @unittest.skipUnless(os.path.isdir(APP), "no app/ in this tree")
@@ -137,8 +139,12 @@ class Promises(unittest.TestCase):
     @unittest.skipUnless(os.path.isdir(APP), "no app/ in this tree")
     def test_the_flag_it_passes_still_exists(self):
         """If --no-browser were ever renamed, the app would silently open two things."""
-        r = subprocess.run(["python3", "-m", "palmar", "--help"], cwd=REPO,
-                           capture_output=True, text=True, timeout=30)
+        # The interpreter running this test, not `python3` by name: on Windows that name is the
+        # Store's zero-length stub, which prints nothing and opens the Store (2026-12-06).
+        # And read as UTF-8: the help has an em dash in it, and `encoding="utf-8", errors="replace"` alone decodes in the
+        # console code page on Windows, where that byte is illegal and stdout comes back None.
+        r = subprocess.run([sys.executable, "-m", "palmar", "--help"], cwd=REPO,
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         self.assertIn("--no-browser", r.stdout)
 
 
@@ -154,7 +160,7 @@ class Scripts(unittest.TestCase):
         for path in (self.PROBE, self.SETUP):
             if not os.path.exists(path):
                 continue
-            r = subprocess.run(["/bin/sh", "-n", path], capture_output=True, text=True)
+            r = subprocess.run(["/bin/sh", "-n", path], capture_output=True, encoding="utf-8", errors="replace")
             self.assertEqual(r.returncode, 0, path + ":\n" + r.stderr)
 
     @unittest.skipUnless(os.path.exists("/bin/sh"), "no /bin/sh")
@@ -186,7 +192,7 @@ class Scripts(unittest.TestCase):
     def test_setup_refuses_off_linux(self):
         """It installs packages. On the wrong kind of machine it has to stop, not improvise —
         this is the one branch of it a Mac can actually run."""
-        r = subprocess.run(["/bin/sh", self.SETUP], capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["/bin/sh", self.SETUP], capture_output=True, encoding="utf-8", errors="replace", timeout=60)
         if sys.platform == "darwin":
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("Linux", r.stdout + r.stderr)
@@ -210,7 +216,7 @@ class FindingTheDaemon(unittest.TestCase):
         self.addCleanup(shutil.rmtree, home, ignore_errors=True)
         # PATH=/nonexistent: neither `palmar` nor `python3` can be spawned, so this returns at once
         # and no daemon and no window can result. HOME is empty, so there is no run/url either.
-        return subprocess.run([exe], cwd=cwd, capture_output=True, text=True, timeout=60,
+        return subprocess.run([exe], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
                               env={"HOME": home, "PATH": "/nonexistent"})
 
     def test_it_finds_the_checkout_from_inside_app(self):

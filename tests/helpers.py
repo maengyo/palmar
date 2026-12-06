@@ -27,6 +27,20 @@ PYTHON = sys.executable
 START_TIMEOUT = 20.0
 
 
+def home_env(home, **extra) -> dict:
+    """The environment for a daemon or a CLI that must live in `home` and nowhere else.
+
+    **HOME alone is not enough on Windows.** `Path.home()` there reads `%USERPROFILE%` and never
+    `HOME`, so every daemon these tests started on a Windows machine shared the real `~/.palmar` —
+    one lock, one token, one `run/url`. The first run on a real Windows desktop (2026-12-06) left a
+    daemon behind in the real profile, and 89 tests produced 90 errors on each other's lock; it
+    logged nobody out only because nobody was logged in. Both names are set, on every platform, so
+    the same test means the same thing everywhere."""
+    env = dict(os.environ, HOME=home, USERPROFILE=home)
+    env.update(extra)
+    return env
+
+
 def free_port() -> int:
     """A port nothing is listening on. Racy in principle; in practice the daemon binds it moments
     later and a collision shows up as a clean start-up failure, not a mystery."""
@@ -59,7 +73,7 @@ class Daemon:
 
     # ── lifecycle ────────────────────────────────────────
     def start(self):
-        env = dict(os.environ, HOME=self.home)
+        env = home_env(self.home)
         env.pop("LC_ALL", None)          # a test should not inherit the running shell's locale
         # **Never the real window.** The daemon opens palmar's own window before a browser when it finds
         # one, and this checkout has a build — a test that let it would pop a window on the screen of
@@ -97,14 +111,27 @@ class Daemon:
 
     def stop(self, wipe=True):
         """Stop it the way Ctrl-C does, so the shutdown path runs — that is where the restore file
-        is written, and a test that killed it with SIGKILL would quietly skip that."""
+        is written, and a test that killed it with SIGKILL would quietly skip that.
+
+        **On Windows `terminate()` is TerminateProcess**, a SIGKILL by another name: no shutdown path,
+        no restore.json, run/url left on disk — every Restore test failed that way on the first real
+        Windows run (2026-12-06). So there the daemon is asked over its own socket first, the same
+        `POST /api/stop` that `palmar --stop` uses for the same reason (`_ask_to_stop`), and the
+        kill is only the fallback for one that will not answer."""
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=5)
+            if sys.platform == "win32":
+                try:
+                    self.raw("POST", "/api/stop", b"")
+                    self.proc.wait(timeout=10)
+                except Exception:
+                    pass
+            if self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=5)
         if self.proc:
             for pipe in (self.proc.stdout, self.proc.stderr):
                 try:
@@ -258,6 +285,121 @@ class Daemon:
                     out.append(s["status"])
             time.sleep(step)
         return out
+
+
+# ── fakes and seams that have to exist on every platform ───────────────────────────────────
+def recorder(prefix="palmar-browser-", name="opener", cleanup=None):
+    """A fake program that writes its arguments, one per line, to a file and exits. `(program, note)`.
+
+    The daemon's seams — `$BROWSER`, `$PALMAR_APP`, `$PALMAR_CHROMIUM`, `$PALMAR_NOTIFIER` — each name
+    a program to run, and the tests used to write it as `#!/bin/sh`. **Windows cannot run that file**
+    (no shebang, and an extension-less name is not in PATHEXT), so every test about opening a window
+    or a browser failed there for the fake's sake and not the daemon's (2026-12-06). A `.cmd` is what
+    CreateProcess runs on its own there — but **cmd.exe cannot be trusted to read the arguments**:
+    `%1`, `%~1` and `shift` split on `=` as well as on spaces, so `--app=http://…/once?n=XYZ` came
+    out as three lines (measured 2026-12-06, five tests). The `.cmd` therefore hands `%*` straight to
+    a Python one-liner beside it, and Python splits the command line the way the daemon built it.
+    Pass `cleanup=self.addCleanup` to have the folder removed."""
+    box = tempfile.mkdtemp(prefix=prefix)
+    if cleanup:
+        cleanup(shutil.rmtree, box, ignore_errors=True)
+    note = os.path.join(box, "argv")
+    if sys.platform == "win32":
+        writer = os.path.join(box, name + "-record.py")
+        with open(writer, "w", encoding="utf-8") as fh:
+            fh.write("import sys\n"
+                     "with open(sys.argv[1], 'w', encoding='utf-8') as fh:\n"
+                     "    fh.write(''.join(a + '\\n' for a in sys.argv[2:]))\n")
+        program = os.path.join(box, name + ".cmd")
+        with open(program, "w", encoding="ascii", newline="\r\n") as fh:
+            fh.write("@echo off\r\n")
+            fh.write('"%s" -I "%s" "%s" %%*\r\n' % (sys.executable, writer, note))
+    else:
+        program = os.path.join(box, name + ".sh")
+        with open(program, "w") as fh:
+            fh.write('#!/bin/sh\nprintf "%s\\n" "$@" > ' + note + '\n')
+        os.chmod(program, 0o755)
+    return program, note
+
+
+def failing_program(path, said, code=3):
+    """Overwrite `path` (a program from `recorder`) with one that says `said` on stderr and exits
+    `code` — the window that dies at once."""
+    if sys.platform == "win32":
+        with open(path, "w", encoding="ascii", newline="\r\n") as fh:
+            fh.write("@echo off\r\necho %s 1>&2\r\nexit %d\r\n" % (said, code))
+    else:
+        with open(path, "w") as fh:
+            fh.write('#!/bin/sh\necho "%s" >&2\nexit %d\n' % (said, code))
+        os.chmod(path, 0o755)
+
+
+def readable(fd, timeout):
+    """Is there something to read on this pipe within `timeout` seconds? `select` on POSIX; on
+    Windows select knows only sockets (WinError 10038), so the pipe is asked with PeekNamedPipe."""
+    if sys.platform != "win32":
+        import select
+        r, _, _ = select.select([fd], [], [], timeout)
+        return bool(r)
+    import ctypes
+    import ctypes.wintypes as wt
+    import msvcrt
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.PeekNamedPipe.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
+                                  ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD)]
+    h = msvcrt.get_osfhandle(fd)
+    avail = wt.DWORD(0)
+    end = time.time() + timeout
+    while True:
+        if not k32.PeekNamedPipe(h, None, 0, None, ctypes.byref(avail), None):
+            return True                       # broken pipe: a read will say so at once
+        if avail.value:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.02)
+
+
+def outside_the_roots(prefix):
+    """A fresh folder that is **not under any root**, for tests about what the roots refuse.
+
+    On POSIX a temp folder is that already. On Windows `tempfile` lives under the profile, which is
+    the root — so "outside home" landed inside it and every refusal under test turned into an
+    acceptance (2026-12-06). `%ProgramData%` is on the same drive and under no root (it was one, by
+    way of the `C:\\Users\\All Users` junction, until `roots()` stopped scanning `/Users` on Windows
+    the same day). Returns None when nothing outside the roots can be written."""
+    if sys.platform != "win32":
+        return tempfile.mkdtemp(prefix=prefix)
+    for base in (os.environ.get("ProgramData"), os.environ.get("PUBLIC"), os.environ.get("SystemDrive", "C:") + "\\"):
+        if not base:
+            continue
+        try:
+            return tempfile.mkdtemp(prefix=prefix, dir=base)
+        except OSError:
+            continue
+    return None
+
+
+def pid_of_daemon_on(port):
+    """The pid of a daemon started with `--port <port>`, or None. `ps` on POSIX; on Windows the process
+    list is asked through CIM, which is slow (about a second) and the only standard way to see another
+    process's command line."""
+    want = "--port %d" % port
+    if sys.platform != "win32":
+        out = subprocess.run(["ps", "ax", "-o", "pid=,command="], capture_output=True,
+                             encoding="utf-8", errors="replace").stdout
+        for line in out.splitlines():
+            if want in line and "grep" not in line:
+                return int(line.split()[0])
+        return None
+    ps = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                         "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                         "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
+                        capture_output=True, encoding="utf-8", errors="replace", timeout=60).stdout
+    for line in ps.splitlines():
+        if want in line and "palmar" in line:
+            return int(line.split()[0])
+    return None
 
 
 # ── a websocket client, only as much as the tests need ──────────────────────────────────────
