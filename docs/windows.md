@@ -632,5 +632,24 @@ does the daemon get" 단계와 `paths` 줄도 뺐다. 그 스크립트에만 있
 `cmd.exe` 를 ConPty 에 띄워 하도록 바꿔 옮겼다(실측: 통과, 0.8초). 그래서 **test_daemon 의 윈도우
 스킵은 17 → 16** 이다.
 
-**하지 않은 것**: 뷰어의 CRLF `\r`(위 8번) — 사용자가 빼라고 했다. 러너 첫 판은 밀고 나서 본다.
+**하지 않은 것**: 뷰어의 CRLF `\r`(위 8번) — 사용자가 빼라고 했다.
+
+### 러너 첫 판 (e60cd11, 2026-12-07)
+
+윈도우 잡 셋이 다 실패했다. 리눅스·맥 아홉은 그대로 통과. 셋 다 **시험 쪽**이었고 데몬 쪽은 없었다.
+러너는 데스크탑과 네 가지가 달랐다: 관리자라 심링크를 만들 수 있고, cargo 가 있고, Git 의
+`usr\bin`(printf.exe)이 PATH 에 있고, pwsh 7 이 있다.
+
+| 잡 | 결과 | 원인 | 고친 것 |
+|---|---|---|---|
+| rest | 234 돌고 33 스킵, 상한 32 에 걸림 | 상한을 잘못 더했다(app+install 32 에 pure 2 를 안 더함). 러너는 cargo 가 있어 `Builds.test_it_compiles` 가 돌아 데스크탑(34)보다 하나 적다 | `win_skips: 33` |
+| daemon | 139 돌고 15 스킵, 실패 1 — `Restore.test_a_shell_that_says_it_outright_is_believed` `'idle' != 'done'` | 손으로 보내는 `printf '\033]133;D\007'` 이 러너에서는 **진짜 printf.exe** 로 돌아 전문(preamble)의 `C` 와 `D-A` 사이에 끼었다. 첫 `D` 가 명령을 끝내고(done), 전문의 `D` 는 도는 명령이 없어 idle. 데스크탑에서는 printf 가 없어 그 줄이 명령 실패로 끝나고 전문의 마크만 보였다 | 윈도우에서는 전문이 마크를 내므로 손으로 안 보낸다 — `echo something; Start-Sleep -Seconds 3` 을 치고 working → done → 프롬프트 뒤에도 done 을 본다 |
+| browser | 234 돌고 2 스킵, 실패 3 | `CopyAndPasteKeys` 둘: Ctrl+C 의 출력에 `ESC [ I`(포커스 보고, DECSET 1004) 가 먼저 있었다 — 러너의 셸이 포커스 보고를 켰고 `term.focus()` 가 그 순간이다. 5.1 은 안 켠다 | `out` 에서 `ESC [ I` · `ESC [ O` 를 뺀다 — 키가 아니다 |
+| | | `TheWheelInATerminal`: 스크롤백 채우기가 **sh 루프**였다. 데스크탑에서는 5.1 의 오류 글자가 채워 줬고, 러너에서는 1.5초 뒤 viewportY=0 | 윈도우에서는 `1..120 \| ForEach-Object { "line $_" }`, 그리고 고정 1.5초 대신 찰 때까지 폴링(최대 20초) |
+
+스킵 15 는 데스크탑 16 에서 심링크 시험 하나가 러너에서는 도는 것. daemon 의 상한은 데스크탑 수치 16 을
+두어 데스크탑에서도 같은 단계가 통과하게 했다.
+
+고친 셋을 데스크탑에서 다시 돌렸다(각 1회): daemon 의 둘(Restore) 통과 9초, browser 의 두 클래스 3개
+통과 31초. 러너 둘째 판은 이 커밋을 밀어야 나온다.
 

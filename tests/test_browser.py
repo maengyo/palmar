@@ -334,7 +334,15 @@ class CopyAndPasteKeys(unittest.TestCase):
     Terminal's rule: Ctrl+C copies while something is selected and lets go of it, so the next press is
     the interrupt; with nothing selected it is the interrupt. Anywhere else plain Ctrl+C is always the
     interrupt — a Linux terminal hand expects Shift. Real key events, because xterm reads `keyCode`,
-    which a constructed KeyboardEvent does not carry."""
+    which a constructed KeyboardEvent does not carry.
+
+    `out` is what xterm handed the pty, **less focus reports**: a shell that has asked for them
+    (DECSET 1004) gets `ESC [ I` when the terminal gains focus, and `term.focus()` below is such a
+    moment. On a windows-latest runner the pane's shell had asked, so the first Ctrl+C's output
+    was `['\\x1b[I', '\\x03']` and the copy's was `['\\x1b[I']` — not keys, and not what this class
+    is about (2026-12-07, first runner run; a Windows 10 desktop's PowerShell 5.1 never asked)."""
+
+    FOCUS_REPORTS = ("\x1b[I", "\x1b[O")
 
     def run_keys(self, platform):
         stub = ("Object.defineProperty(navigator,'platform',{get:()=>%s});"
@@ -358,13 +366,15 @@ class CopyAndPasteKeys(unittest.TestCase):
                     b.ws.call("Input.dispatchKeyEvent", {"type": kind, "key": key, "code": code,
                                                          "modifiers": 2, "windowsVirtualKeyCode": vk})
                 time.sleep(0.3)
+            keys = lambda out: [x for x in out if x not in self.FOCUS_REPORTS]
             ctrl("c", "KeyC", 67)
             first = b.ev("({clip:window.__clip.slice(), out:window.__out.slice(),"
                          "sel:[...window.palmar.tiles.values()][0].term.hasSelection()})")
+            first["out"] = keys(first["out"])
             ctrl("c", "KeyC", 67)
-            second = b.ev("window.__out.slice()")
+            second = keys(b.ev("window.__out.slice()"))
             ctrl("v", "KeyV", 86)
-            third = b.ev("window.__out.join('')")
+            third = "".join(keys(b.ev("window.__out.slice()")))
         return first, second, third
 
     def test_windows_copies_then_interrupts_then_pastes(self):
@@ -4201,12 +4211,24 @@ class TheWheelInATerminal(unittest.TestCase):
             time.sleep(0.5)
             self.assertGreater(b.ev("document.getElementById('cv-scroll').scrollTop"), before, "the floor no longer scrolls the canvas")
             # And the terminal's own scrollback still answers the wheel: fill it, wheel up, the view moves.
+            # The loop is the pane's shell's own: sh on POSIX, PowerShell on Windows. The sh loop
+            # used to be sent on Windows too, and on a desktop it "filled" the scrollback with
+            # PowerShell 5.1's error text about it; on a windows-latest runner nothing had been
+            # printed 1.5 s later (viewportY=0, 2026-12-07, first runner run) — pwsh's errors are
+            # shorter and its first prompt slower. So the shell's loop, and a wait for the lines.
             pty = WS(d, "/pty/%s?token=%s&cols=60&rows=12" % (a["id"], d.token))
             pty.recv_json()
-            pty.send(b"i=0; while [ $i -lt 120 ]; do echo line $i; i=$((i+1)); done\r", opcode=0x2)
-            time.sleep(1.5)
+            if sys.platform == "win32":
+                pty.send(b'1..120 | ForEach-Object { "line $_" }\r', opcode=0x2)
+            else:
+                pty.send(b"i=0; while [ $i -lt 120 ]; do echo line $i; i=$((i+1)); done\r", opcode=0x2)
+            viewport = "[...window.palmar.tiles.values()].find(t=>t.s.name==='near').term.buffer.active.viewportY"
+            end = time.time() + (20 if sys.platform == "win32" else 6)
+            y0 = 0
+            while time.time() < end and not y0:
+                time.sleep(0.3)
+                y0 = b.ev(viewport)
             pty.close()
-            y0 = b.ev("[...window.palmar.tiles.values()].find(t=>t.s.name==='near').term.buffer.active.viewportY")
             self.assertGreater(y0, 0, "the scrollback did not fill: viewportY=%r" % y0)
             # The floor wheel above scrolled the canvas and the terminal with it — part of it off the top.
             # Back to where it was, and find it again.

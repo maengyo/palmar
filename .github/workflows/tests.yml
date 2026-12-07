@@ -13,8 +13,8 @@
 # window's WKWebView build is checked; Windows joined on 2026-12-07 (user), the day after the suites
 # first ran on a real Windows desktop (`docs/windows.md` has the counts and what each one needed).
 # The steps below are bash — `defaults.run.shell` says so, because a Windows runner's default is
-# pwsh and these are heredocs — and the Windows `skips` caps are the desktop's counts, which the
-# first runner run either confirms or corrects (the step prints every skipped name).
+# pwsh and these are heredocs. The Windows `skips` caps come from the first runner run, which
+# differed from the desktop by one in two suites (the matrix comment says how).
 #
 # **What still has no coverage anywhere: WebKit.** These tests drive Chrome, so they exercise Blink —
 # on Linux, on macOS, and in the Windows app's WebView2 too. The window built by `app/` uses
@@ -70,14 +70,15 @@ jobs:
         # is how a Mac's temporary HOME looks, and a Linux runner has none (2026-10-15).
         # `win_skips` is the same ceiling on Windows, where the tests that drive /bin/bash, FIFOs,
         # SIGHUP, ps/lsof, POSIX modes or install.sh skip with their reason in the message. The
-        # numbers are what a Windows 10 desktop showed on 2026-12-06 and -07 (one full run of each
-        # suite; daemon went from 17 to 16 when the cwd_of test learned ConPty); the desktop had no
-        # WSL distribution and the runner has no WSL at all, so a difference, if any, shows up here
-        # by name.
+        # numbers are the first windows-latest run's (2026-12-07): browser 2, daemon 15, rest 33.
+        # A Windows 10 desktop the day before showed 2, 16 and 34 — one more in daemon because a
+        # plain user there may not make symlinks (the runner is an administrator), one more in rest
+        # because the desktop has no cargo and `Builds.test_it_compiles` skips. The daemon cap is
+        # the desktop's so a run there passes this check too; the rest cap is the runner's.
         suite:
           - { name: browser, mods: "tests.test_browser",                            floor: 175, skips: 0, win_skips: 2 }
           - { name: daemon,  mods: "tests.test_daemon",                             floor: 115, skips: 0, win_skips: 16 }
-          - { name: rest,    mods: "tests.test_pure tests.test_app tests.test_install", floor: 155, skips: 9, win_skips: 32 }
+          - { name: rest,    mods: "tests.test_pure tests.test_app tests.test_install", floor: 155, skips: 9, win_skips: 33 }
         exclude:
           # One Python on macOS is enough — what it adds over Linux is the OS, not the interpreter,
           # and 3.9 there is the same 3.9 the ubuntu job already runs. Windows likewise.

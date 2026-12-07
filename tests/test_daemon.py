@@ -549,33 +549,51 @@ class Restore(unittest.TestCase):
                                 "palmar's own marker was read as the agent working")
 
     def test_a_shell_that_says_it_outright_is_believed(self):
-        """OSC 133, through a real pane: the whole path from the pty to what a browser is told. The
-        marks are driven by hand here because no shell palmar ships to yet emits them — the Windows
-        preamble does, and zsh and bash are still to come."""
+        """OSC 133, through a real pane: the whole path from the pty to what a browser is told. On
+        POSIX the marks are driven by hand because no shell palmar ships to yet emits them (zsh and
+        bash are still to come). On Windows the shipped preamble emits them, so there the shell is
+        left to say it: a command that takes a while, and the lights it earns.
+
+        The Windows half used to send the same `printf` lines. On a desktop without a printf on PATH
+        each one failed as a command, and the preamble's own C / D-A around that failure is what the
+        test saw — it passed. On a windows-latest runner Git's printf.exe **is** on PATH, so the hand
+        `D` arrived between the preamble's `C` and its `D`: the first `D` ended the command (done),
+        the preamble's own `D` then found no command running and set idle, and the test failed
+        ('idle' != 'done', 2026-12-07, first runner run). Two shells speaking marks for one command
+        is not a case the daemon should be asked to resolve."""
         with Daemon() as d:
             sid = d.open_pane(d.home, name="talker")["id"]
             time.sleep(1.0)
             w = WS(d, "/pty/%s?token=%s&cols=80&rows=24" % (sid, d.token))
             w.recv_json()
             status = lambda: [r for r in d.panes() if r["id"] == sid][0]["status"]
-            osc = lambda m: ("printf '\\033]133;%s\\007'\r" % m).encode()
-            w.send(osc("C"), opcode=0x2)
-            end = time.time() + 6
+            if WIN:
+                # Something printed, then time at work, then the prompt — all marked by the preamble.
+                w.send(b"echo something; Start-Sleep -Seconds 3\r", opcode=0x2)
+                patience = 20                 # a PowerShell takes a few seconds to reach its first prompt
+            else:
+                osc = lambda m: ("printf '\\033]133;%s\\007'\r" % m).encode()
+                w.send(osc("C"), opcode=0x2)
+                patience = 6
+            end = time.time() + patience
             while time.time() < end and status() != "working":
                 time.sleep(0.2)
             self.assertEqual(status(), "working", "the shell said a command had started")
-            w.send(b"echo something\r", opcode=0x2)
-            time.sleep(0.8)
-            w.send(osc("D"), opcode=0x2)
+            if not WIN:
+                w.send(b"echo something\r", opcode=0x2)
+                time.sleep(0.8)
+                w.send(osc("D"), opcode=0x2)
             end = time.time() + 6
             while time.time() < end and status() != "done":
                 time.sleep(0.2)
             self.assertEqual(status(), "done", "the shell said it had finished")
             # And the prompt coming back does not take that away. palmar's preamble writes `D` and
             # `A` in one go, and while `A` set idle the done light was erased in the same breath it
-            # was set — nobody could ever see it (user, 2026-09-18).
-            w.send(osc("A"), opcode=0x2)
-            w.send(osc("B"), opcode=0x2)
+            # was set — nobody could ever see it (user, 2026-09-18). On Windows the preamble has
+            # already written them by now; the wait is for anything that might follow.
+            if not WIN:
+                w.send(osc("A"), opcode=0x2)
+                w.send(osc("B"), opcode=0x2)
             time.sleep(1.5)
             self.assertEqual(status(), "done", "the prompt wrote over the light the command earned")
             w.close()
